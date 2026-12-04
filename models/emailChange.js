@@ -3,6 +3,7 @@ import email from "infra/email.js";
 import webserver from "infra/webserver.js";
 import user from "models/user.js";
 import { NotFoundError, ValidationError } from "infra/errors.js";
+import { renderBrandedEmailHtml } from "lib/emailLayout.js";
 
 // Troca de e-mail com confirmação por link enviado ao novo endereço.
 //
@@ -81,15 +82,18 @@ async function requestChange({
     return result.rows[0];
   });
 
+  const confirmUrl = `${webserver.origin}/conta/confirmar-email/${created.id}`;
+  const confirmSubject = "Confirme a alteração do seu e-mail no Menu Spoiler";
+
   await email.send({
     from: "Menu Spoiler <contato@menuspoiler.com.br>",
     to: normalized,
-    subject: "Confirme a alteração do seu e-mail no Menu Spoiler",
+    subject: confirmSubject,
     text: `Olá! Recebemos um pedido para alterar o e-mail da sua conta no Menu Spoiler para este endereço.
 
 Para confirmar a alteração, abra este link:
 
-${webserver.origin}/conta/confirmar-email/${created.id}
+${confirmUrl}
 
 O link vale por 24 horas e só pode ser usado uma vez.
 
@@ -97,6 +101,21 @@ Se você não reconhece este pedido, ignore esta mensagem: o e-mail atual da con
 
 Atenciosamente,
 Equipe Menu Spoiler`,
+    html: renderBrandedEmailHtml({
+      badge: "Alteração de e-mail",
+      badgeTone: "blue",
+      title: confirmSubject,
+      paragraphs: [
+        "Olá! Recebemos um pedido para alterar o e-mail da sua conta no Menu Spoiler para este endereço.",
+        "Confirme a mudança usando o botão abaixo. O link vale por 24 horas e só pode ser usado uma vez.",
+        "Se você não reconhece este pedido, ignore esta mensagem: o e-mail atual da conta não foi alterado.",
+        "Atenciosamente,\nEquipe Menu Spoiler",
+      ],
+      cta: {
+        label: "Confirmar novo e-mail",
+        url: confirmUrl,
+      },
+    }),
   });
 
   if (targetUser.email) {
@@ -301,16 +320,25 @@ async function applyImmediateChange({ targetUser, newEmail }) {
     throw error;
   }
 
-  await email.send({
-    from: "Menu Spoiler <contato@menuspoiler.com.br>",
-    to: normalized,
-    subject: "Seu e-mail no Menu Spoiler foi atualizado",
-    text: `Olá! O e-mail vinculado à sua conta no Menu Spoiler foi atualizado para este endereço pela administração.
+  const updatedSubject = "Seu e-mail no Menu Spoiler foi atualizado";
+  const updatedText = `Olá! O e-mail vinculado à sua conta no Menu Spoiler foi atualizado para este endereço pela administração.
 
 Se precisar redefinir sua senha, você já pode usar a opção "Esqueci a senha" com este e-mail.
 
 Atenciosamente,
-Equipe Menu Spoiler`,
+Equipe Menu Spoiler`;
+
+  await email.send({
+    from: "Menu Spoiler <contato@menuspoiler.com.br>",
+    to: normalized,
+    subject: updatedSubject,
+    text: updatedText,
+    html: renderBrandedEmailHtml({
+      badge: "E-mail atualizado",
+      badgeTone: "green",
+      title: updatedSubject,
+      text: updatedText,
+    }),
   });
 
   if (targetUser.email) {
@@ -321,26 +349,35 @@ Equipe Menu Spoiler`,
 }
 
 async function sendOldAddressNotice(oldEmail, newEmail, appliedImmediately) {
-  try {
-    await email.send({
-      from: "Menu Spoiler <contato@menuspoiler.com.br>",
-      to: oldEmail,
-      subject: appliedImmediately
-        ? "Aviso: o e-mail da sua conta Menu Spoiler foi alterado"
-        : "Pedido de alteração de e-mail na sua conta Menu Spoiler",
-      text: appliedImmediately
-        ? `Olá! Informamos que o e-mail da sua conta no Menu Spoiler foi alterado pela administração para ${newEmail}.
+  const subject = appliedImmediately
+    ? "Aviso: o e-mail da sua conta Menu Spoiler foi alterado"
+    : "Pedido de alteração de e-mail na sua conta Menu Spoiler";
+  const text = appliedImmediately
+    ? `Olá! Informamos que o e-mail da sua conta no Menu Spoiler foi alterado pela administração para ${newEmail}.
 
 Se você não reconhece esta operação, entre em contato com contato@menuspoiler.com.br imediatamente.
 
 Atenciosamente,
 Equipe Menu Spoiler`
-        : `Olá! Foi iniciada uma solicitação para alterar o e-mail da sua conta no Menu Spoiler para ${newEmail}, aguardando confirmação no novo endereço.
+    : `Olá! Foi iniciada uma solicitação para alterar o e-mail da sua conta no Menu Spoiler para ${newEmail}, aguardando confirmação no novo endereço.
 
 Se você não reconhece esta operação, entre em contato com contato@menuspoiler.com.br.
 
 Atenciosamente,
-Equipe Menu Spoiler`,
+Equipe Menu Spoiler`;
+
+  try {
+    await email.send({
+      from: "Menu Spoiler <contato@menuspoiler.com.br>",
+      to: oldEmail,
+      subject,
+      text,
+      html: renderBrandedEmailHtml({
+        badge: "Aviso de segurança",
+        badgeTone: "amber",
+        title: subject,
+        text,
+      }),
     });
   } catch (error) {
     // O endereço antigo pode não existir mais (caso típico da cláusula 1.4).

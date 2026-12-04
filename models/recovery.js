@@ -5,6 +5,7 @@ import authorization from "models/authorization.js";
 import password from "models/password.js";
 import user from "models/user.js";
 import { NotFoundError, ValidationError } from "infra/errors.js";
+import { renderBrandedEmailHtml } from "lib/emailLayout.js";
 
 // A recuperação de senha de quem a esqueceu: um link por email, que abre o
 // aplicativo na tela de escolher a senha nova.
@@ -147,12 +148,14 @@ async function sendEmailToUser(
     ? "Para criar uma senha nova e acessar o painel administrativo, abra este link no navegador:"
     : "Para criar uma senha nova, abra este link no celular em que o aplicativo está instalado:";
 
+  const subject = isAdminPanel
+    ? "Recupere seu acesso ao painel — Menu Spoiler"
+    : "Crie uma senha nova no Menu Spoiler";
+
   await email.send({
     from: "Menu Spoiler <contato@menuspoiler.com.br>",
     to: user.email,
-    subject: isAdminPanel
-      ? "Recupere seu acesso ao painel — Menu Spoiler"
-      : "Crie uma senha nova no Menu Spoiler",
+    subject,
     text: `Olá! Recebemos um pedido para trocar a senha da sua conta no Menu Spoiler.
 
 ${instrucao}
@@ -165,6 +168,23 @@ Se não foi você quem pediu, ignore este email: a sua senha continua a mesma.
 
 Atenciosamente,
 Equipe Menu Spoiler`,
+    html: renderBrandedEmailHtml({
+      badge: "Recuperação de senha",
+      badgeTone: "amber",
+      title: subject,
+      paragraphs: [
+        "Olá! Recebemos um pedido para trocar a senha da sua conta no Menu Spoiler.",
+        isAdminPanel
+          ? "Para definir uma senha nova e voltar a acessar o painel administrativo, clique no botão abaixo. O link vale por 15 minutos e só pode ser usado uma vez."
+          : "Para definir uma senha nova, abra o botão abaixo no celular em que o aplicativo está instalado. O link vale por 15 minutos e só pode ser usado uma vez.",
+        "Se não foi você quem pediu a troca, ignore este e-mail: a sua senha atual continua a mesma.",
+        "Atenciosamente,\nEquipe Menu Spoiler",
+      ],
+      cta: {
+        label: "Criar nova senha",
+        url: link,
+      },
+    }),
   });
 }
 
