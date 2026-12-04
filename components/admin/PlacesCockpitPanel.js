@@ -435,27 +435,38 @@ export default function PlacesCockpitPanel({
 
           <PlaceForm
             key={activePrefill ? `prefill-${activePrefill.seq}` : "new-place"}
-            initialValues={
-              activePrefill
-                ? {
-                    name: activePrefill.name || "",
-                    ...parseApproximateAddress(
-                      activePrefill.approximateAddress || "",
-                    ),
-                    latitude:
-                      activePrefill.latitude !== null &&
-                      activePrefill.latitude !== undefined
-                        ? activePrefill.latitude
-                        : -23.55052,
-                    longitude:
-                      activePrefill.longitude !== null &&
-                      activePrefill.longitude !== undefined
-                        ? activePrefill.longitude
-                        : -46.633308,
-                  }
-                : null
-            }
-            autoGeocodeOnMount={Boolean(activePrefill?.approximateAddress)}
+            initialValues={(() => {
+              if (!activePrefill) return null;
+              const parsed = parseApproximateAddress(
+                activePrefill.approximateAddress || "",
+              );
+              const details = activePrefill.placeDetails || {};
+              return {
+                name: activePrefill.name || "",
+                category: details.category || "",
+                street: details.street || parsed.street,
+                number: details.number || parsed.number,
+                neighborhood: details.neighborhood || parsed.neighborhood,
+                locality: details.locality || parsed.locality,
+                region: details.region || parsed.region,
+                postcode: details.postcode || parsed.postcode,
+                latitude:
+                  activePrefill.latitude !== null &&
+                  activePrefill.latitude !== undefined
+                    ? activePrefill.latitude
+                    : -23.55052,
+                longitude:
+                  activePrefill.longitude !== null &&
+                  activePrefill.longitude !== undefined
+                    ? activePrefill.longitude
+                    : -46.633308,
+              };
+            })()}
+            autoGeocodeOnMount={Boolean(
+              activePrefill?.approximateAddress ||
+              activePrefill?.placeDetails?.street ||
+              activePrefill?.placeDetails?.postcode,
+            )}
             referencia={
               activePrefill?.latitude !== null &&
               activePrefill?.latitude !== undefined

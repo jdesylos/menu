@@ -28,6 +28,13 @@ const CREATE_KEYS = [
   "message",
   "place_id",
   "place_name",
+  "place_category",
+  "street",
+  "number",
+  "neighborhood",
+  "locality",
+  "region",
+  "postcode",
   "approximate_address",
   "latitude",
   "longitude",
@@ -179,11 +186,51 @@ function validateCreateInput(user, rawInput) {
     maxLength: 200,
     fieldLabel: "nome do estabelecimento",
   });
+  const placeCategory = cleanOptionalText(rawInput.place_category, {
+    maxLength: 200,
+    fieldLabel: "categoria do estabelecimento",
+  });
+  const street = cleanOptionalText(rawInput.street, {
+    maxLength: 160,
+    fieldLabel: "rua / logradouro",
+  });
+  const number = cleanOptionalText(rawInput.number, {
+    maxLength: 32,
+    fieldLabel: "número",
+  });
+  const neighborhood = cleanOptionalText(rawInput.neighborhood, {
+    maxLength: 200,
+    fieldLabel: "bairro",
+  });
+  const locality = cleanOptionalText(rawInput.locality, {
+    maxLength: 200,
+    fieldLabel: "cidade",
+  });
+  const region = cleanOptionalText(rawInput.region, {
+    maxLength: 200,
+    fieldLabel: "estado (UF)",
+  });
+  const postcode = cleanOptionalText(rawInput.postcode, {
+    maxLength: 200,
+    fieldLabel: "CEP",
+  });
   const approximateAddress = cleanOptionalText(rawInput.approximate_address, {
     maxLength: 400,
     fieldLabel: "endereço aproximado",
   });
   const { latitude, longitude } = parseOptionalCoordinates(rawInput);
+
+  const placeDetails = buildPlaceDetails({
+    category: placeCategory,
+    street,
+    number,
+    neighborhood,
+    locality,
+    region,
+    postcode,
+  });
+  const resolvedApproximateAddress =
+    approximateAddress || formatStructuredPlaceAddress(placeDetails);
 
   if (category === "missing_place") {
     if (!user?.id) {
@@ -199,10 +246,11 @@ function validateCreateInput(user, rawInput) {
         action: "Preencha place_name para enviar a solicitação.",
       });
     }
-    if (!approximateAddress) {
+    if (!resolvedApproximateAddress) {
       throw new ValidationError({
-        message: "Informe ao menos um endereço aproximado ou referência.",
-        action: "Preencha approximate_address (rua, bairro ou ponto próximo).",
+        message: "Informe o endereço do estabelecimento antes de enviar.",
+        action:
+          "Preencha rua, cidade e estado ou approximate_address para enviar a solicitação.",
       });
     }
   } else if (category === "nonexistent_place") {
@@ -220,6 +268,12 @@ function validateCreateInput(user, rawInput) {
       });
     }
   } else {
+    if (!subject) {
+      throw new ValidationError({
+        message: "Informe o assunto do pedido de ajuda antes de enviar.",
+        action: "Preencha o campo subject para enviar a solicitação.",
+      });
+    }
     if (!message) {
       throw new ValidationError({
         message: "Descreva sua dúvida ou problema antes de enviar.",
@@ -264,7 +318,7 @@ function validateCreateInput(user, rawInput) {
         : null,
     approximateAddress:
       category === "missing_place" || category === "nonexistent_place"
-        ? approximateAddress
+        ? resolvedApproximateAddress
         : null,
     latitude:
       category === "missing_place" || category === "nonexistent_place"
@@ -274,7 +328,35 @@ function validateCreateInput(user, rawInput) {
       category === "missing_place" || category === "nonexistent_place"
         ? longitude
         : null,
+    metadata:
+      category === "missing_place" && placeDetails
+        ? { place_details: placeDetails }
+        : {},
   };
+}
+
+function buildPlaceDetails(fields) {
+  const details = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value) details[key] = value;
+  }
+  return Object.keys(details).length > 0 ? details : null;
+}
+
+function formatStructuredPlaceAddress(details) {
+  if (!details) return null;
+  const streetLine =
+    details.street && details.number
+      ? `${details.street}, ${details.number}`
+      : details.street || details.number || null;
+  const cityUf =
+    details.locality && details.region
+      ? `${details.locality}/${details.region}`
+      : details.locality || details.region || null;
+  const parts = [streetLine, details.neighborhood, cityUf, details.postcode]
+    .filter(Boolean)
+    .join(" - ");
+  return parts.length > 0 ? parts.slice(0, 400) : null;
 }
 
 function formatPlaceAddress(found) {
@@ -316,10 +398,10 @@ async function create(user, rawInput) {
         support_requests (
           category, status, user_id, contact_name, contact_email,
           account_identifier, subject, message, place_id, place_name,
-          approximate_address, latitude, longitude
+          approximate_address, latitude, longitude, metadata
         )
       VALUES
-        ($1, 'open', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        ($1, 'open', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
       RETURNING
         *
     ;`,
@@ -336,6 +418,7 @@ async function create(user, rawInput) {
       approximateAddress,
       latitude,
       longitude,
+      JSON.stringify(data.metadata ?? {}),
     ],
   });
 
@@ -740,7 +823,7 @@ function getSupportInfo() {
         id: "missing_place",
         title: "Estabelecimento não aparece no mapa",
         steps: [
-          "Entre na sua conta, toque em Adicionar local e informe o nome e a rua ou bairro aproximados.",
+          "Entre na sua conta, toque em Adicionar local e preencha o nome e os campos de endereço do estabelecimento.",
           "Autorize a localização se desejar enviar sua posição atual como referência.",
           "Nossa equipe valida as informações antes de publicar o estabelecimento no mapa e avisa por e-mail quando o atendimento for concluído.",
         ],

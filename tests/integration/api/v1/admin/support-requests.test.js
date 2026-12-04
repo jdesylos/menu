@@ -65,6 +65,7 @@ describe("Admin support requests queue & place creation flow", () => {
           category: "account_help",
           contact_email: "semacesso@menuspoiler.com.br",
           account_identifier: "joao99",
+          subject: "E-mail de confirmação não chega",
           message: "Não recebo e-mail de confirmação",
         }),
       },

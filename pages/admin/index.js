@@ -153,6 +153,7 @@ export default function AdminCockpit({
       requestId: item.id,
       name: item.place_name || "",
       approximateAddress: item.approximate_address || "",
+      placeDetails: item.metadata?.place_details || null,
       message: item.message || "",
       contactEmail: item.contact_email || null,
       latitude: item.latitude ?? null,

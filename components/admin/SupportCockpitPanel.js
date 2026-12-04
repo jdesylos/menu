@@ -564,6 +564,42 @@ export default function SupportCockpitPanel({
                             <span>
                               {item.approximate_address || "Não informado"}
                             </span>
+                            {item.metadata?.place_details ? (
+                              <div
+                                className="adm-muted"
+                                style={{ marginTop: 4 }}
+                              >
+                                {[
+                                  item.metadata.place_details.category
+                                    ? `Categoria: ${item.metadata.place_details.category}`
+                                    : null,
+                                  item.metadata.place_details.street
+                                    ? `Rua: ${item.metadata.place_details.street}${
+                                        item.metadata.place_details.number
+                                          ? `, ${item.metadata.place_details.number}`
+                                          : ""
+                                      }`
+                                    : null,
+                                  item.metadata.place_details.neighborhood
+                                    ? `Bairro: ${item.metadata.place_details.neighborhood}`
+                                    : null,
+                                  item.metadata.place_details.locality ||
+                                  item.metadata.place_details.region
+                                    ? `Cidade/UF: ${[
+                                        item.metadata.place_details.locality,
+                                        item.metadata.place_details.region,
+                                      ]
+                                        .filter(Boolean)
+                                        .join("/")}`
+                                    : null,
+                                  item.metadata.place_details.postcode
+                                    ? `CEP: ${item.metadata.place_details.postcode}`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" • ")}
+                              </div>
+                            ) : null}
                           </div>
                           <div className="adm-support-location-box is-gps">
                             <span className="adm-support-location-label">

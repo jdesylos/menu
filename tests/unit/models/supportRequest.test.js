@@ -260,12 +260,76 @@ describe("models/supportRequest.js", () => {
         {
           category: "account_help",
           account_identifier: "joao",
+          subject: "Perdi meu acesso",
           message: "Esqueci meu e-mail",
         },
       ),
     ).rejects.toMatchObject({ statusCode: 400 });
 
+    await expect(
+      supportRequest.create(
+        { features: [] },
+        {
+          category: "general_help",
+          contact_email: "pessoa@exemplo.com",
+          message: "Dúvida sem assunto",
+        },
+      ),
+    ).rejects.toMatchObject({ statusCode: 400 });
+
     expect(database.query).not.toHaveBeenCalled();
+  });
+
+  test("create stores structured missing_place fields in metadata and composes approximate_address", async () => {
+    database.query.mockResolvedValue({
+      rows: [
+        {
+          id: "req-structured-1",
+          category: "missing_place",
+          status: "open",
+          place_name: "Cantina da Praça",
+          approximate_address:
+            "Avenida Paulista, 1500 - Bela Vista - São Paulo/SP - 01310-200",
+        },
+      ],
+    });
+
+    const created = await supportRequest.create(
+      {
+        id: "user-1",
+        username: "maria",
+        email: "maria@menuspoiler.com.br",
+        features: ["read:session"],
+      },
+      {
+        category: "missing_place",
+        place_name: "Cantina da Praça",
+        place_category: "italian_restaurant",
+        street: "Avenida Paulista",
+        number: "1500",
+        neighborhood: "Bela Vista",
+        locality: "São Paulo",
+        region: "SP",
+        postcode: "01310-200",
+      },
+    );
+
+    expect(created.id).toBe("req-structured-1");
+    const values = database.query.mock.calls[0][0].values;
+    expect(values[9]).toBe(
+      "Avenida Paulista, 1500 - Bela Vista - São Paulo/SP - 01310-200",
+    );
+    expect(JSON.parse(values[12])).toEqual({
+      place_details: {
+        category: "italian_restaurant",
+        street: "Avenida Paulista",
+        number: "1500",
+        neighborhood: "Bela Vista",
+        locality: "São Paulo",
+        region: "SP",
+        postcode: "01310-200",
+      },
+    });
   });
 
   test("updateByAdmin checks place existence before resolving and records resolution", async () => {
