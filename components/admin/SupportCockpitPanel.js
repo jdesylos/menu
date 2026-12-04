@@ -70,7 +70,7 @@ export default function SupportCockpitPanel({
 }) {
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("all");
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState("pending");
   const [resultado, setResultado] = useState(initialRequests);
   const [buscando, setBuscando] = useState(false);
   const [erro, setErro] = useState(null);
@@ -98,17 +98,35 @@ export default function SupportCockpitPanel({
     setErro(null);
     setBuscando(true);
     try {
-      const params = new URLSearchParams({
-        page: String(nextPage),
-        limit: "12",
-        category: nextCategory,
-        status: nextStatus,
-      });
-      if (nextQ.trim()) params.set("q", nextQ.trim());
+      const fetchPage = async (targetPage) => {
+        const params = new URLSearchParams({
+          page: String(targetPage),
+          limit: "12",
+          category: nextCategory,
+          status: nextStatus,
+        });
+        if (nextQ.trim()) params.set("q", nextQ.trim());
 
-      const data = await apiFetch(
-        `/api/v1/admin/support-requests?${params.toString()}`,
-      );
+        return await apiFetch(
+          `/api/v1/admin/support-requests?${params.toString()}`,
+        );
+      };
+
+      let data = await fetchPage(nextPage);
+      // Ao concluir o último item de uma página posterior, recua para a página válida.
+      if (
+        Array.isArray(data?.items) &&
+        data.items.length === 0 &&
+        data.total > 0 &&
+        nextPage > 1
+      ) {
+        const fallbackPage = Math.max(
+          1,
+          Math.min(nextPage - 1, Math.ceil(data.total / (data.limit || 12))),
+        );
+        data = await fetchPage(fallbackPage);
+      }
+
       setResultado(data);
       const activeOpen =
         (data.counts?.open || 0) + (data.counts?.in_progress || 0);
@@ -382,11 +400,12 @@ export default function SupportCockpitPanel({
             buscar({ nextPage: 1, nextStatus: next });
           }}
         >
-          <option value="all">Todas situações</option>
+          <option value="pending">Pendentes (fila ativa)</option>
           <option value="open">Em aberto</option>
           <option value="in_progress">Em análise</option>
           <option value="resolved">Resolvidas</option>
           <option value="archived">Arquivadas</option>
+          <option value="all">Todas situações</option>
         </select>
 
         <button

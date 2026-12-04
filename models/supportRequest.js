@@ -434,7 +434,10 @@ async function listForAdmin(query = {}) {
   const category = CATEGORIES.includes(query?.category)
     ? query.category
     : "all";
-  const status = STATUSES.includes(query?.status) ? query.status : "all";
+  const status =
+    query?.status === "pending" || STATUSES.includes(query?.status)
+      ? query.status
+      : "all";
   const q = typeof query?.q === "string" ? query.q.trim() : "";
   const { page, limit, offset } = normalizePagination(query);
 
@@ -446,7 +449,9 @@ async function listForAdmin(query = {}) {
     conditions.push(`sr.category = $${values.length}`);
   }
 
-  if (status !== "all") {
+  if (status === "pending") {
+    conditions.push(`sr.status IN ('open', 'in_progress')`);
+  } else if (status !== "all") {
     values.push(status);
     conditions.push(`sr.status = $${values.length}`);
   }

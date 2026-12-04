@@ -321,4 +321,63 @@ describe("models/supportRequest.js", () => {
     expect(result.updated.status).toBe("resolved");
     expect(result.updated.resolved_place_name).toBe("Padaria Sul");
   });
+
+  test("listForAdmin filters pending queue by open and in_progress without excluding active analysis", async () => {
+    const counts = { open: 1, in_progress: 1, resolved: 3, archived: 1 };
+    const items = [
+      { id: "req-1", status: "open" },
+      { id: "req-2", status: "in_progress" },
+    ];
+
+    database.query
+      .mockResolvedValueOnce({ rows: [counts] })
+      .mockResolvedValueOnce({ rows: [{ total: 2 }] })
+      .mockResolvedValueOnce({ rows: items });
+
+    const result = await supportRequest.listForAdmin({
+      status: "pending",
+      page: 1,
+      limit: 12,
+    });
+
+    expect(result).toEqual({
+      items,
+      total: 2,
+      counts,
+      page: 1,
+      limit: 12,
+    });
+
+    const totalCall = database.query.mock.calls[1][0];
+    const rowsCall = database.query.mock.calls[2][0];
+    expect(totalCall.text).toContain("sr.status IN ('open', 'in_progress')");
+    expect(totalCall.values).toEqual([]);
+    expect(rowsCall.text).toContain("sr.status IN ('open', 'in_progress')");
+    expect(rowsCall.values).toEqual([12, 0]);
+  });
+
+  test("listForAdmin keeps explicit status filter and falls back unknown status to all", async () => {
+    const counts = { open: 0, in_progress: 0, resolved: 1, archived: 0 };
+
+    database.query
+      .mockResolvedValueOnce({ rows: [counts] })
+      .mockResolvedValueOnce({ rows: [{ total: 1 }] })
+      .mockResolvedValueOnce({ rows: [{ id: "req-3", status: "resolved" }] });
+
+    await supportRequest.listForAdmin({ status: "resolved" });
+
+    expect(database.query.mock.calls[1][0].text).toContain("sr.status = $1");
+    expect(database.query.mock.calls[1][0].values).toEqual(["resolved"]);
+
+    database.query.mockClear();
+    database.query
+      .mockResolvedValueOnce({ rows: [counts] })
+      .mockResolvedValueOnce({ rows: [{ total: 1 }] })
+      .mockResolvedValueOnce({ rows: [{ id: "req-3", status: "resolved" }] });
+
+    await supportRequest.listForAdmin({ status: "invalid_status" });
+
+    expect(database.query.mock.calls[1][0].text).not.toContain("sr.status =");
+    expect(database.query.mock.calls[1][0].values).toEqual([]);
+  });
 });

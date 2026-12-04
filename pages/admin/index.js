@@ -81,7 +81,7 @@ export async function getServerSideProps(context) {
         canManageSupport
           ? supportRequest.listForAdmin({
               category: "all",
-              status: "all",
+              status: "pending",
               page: 1,
               limit: 12,
             })
