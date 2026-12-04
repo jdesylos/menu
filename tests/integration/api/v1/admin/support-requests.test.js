@@ -106,6 +106,8 @@ describe("Admin support requests queue & place creation flow", () => {
     expect(createPlaceRes.status).toBe(201);
     const createdPlace = await createPlaceRes.json();
 
+    await orchestrator.deleteAllEmails();
+
     const patchRes = await fetch(
       `${webserver.origin}/api/v1/admin/support-requests/${missingId}`,
       {
@@ -125,6 +127,12 @@ describe("Admin support requests queue & place creation flow", () => {
     expect(patchedBody.resolved_place_name).toBe("Padaria Nova Esperança");
     expect(patchedBody.handled_by).toBe(admin.id);
     expect(patchedBody.resolved_at).toBeTruthy();
+    expect(patchedBody.email_notified).toBe(true);
+
+    const lastEmail = await orchestrator.getLastEmail();
+    expect(lastEmail).toBeTruthy();
+    expect(lastEmail.recipients[0]).toBe("<cliente@menuspoiler.com.br>");
+    expect(lastEmail.text).toContain("Padaria Nova Esperança");
 
     const auditRes = await database.query({
       text: "SELECT action, metadata FROM audit_logs WHERE action = 'admin.support_request.updated' AND actor_user_id = $1;",

@@ -6,8 +6,9 @@ import supportRequest from "models/supportRequest.js";
 
 const NO_STORE = "no-store, no-cache, max-age=0, must-revalidate";
 
-// Entrada pública (com ou sem conta autenticada) para "Não encontro o local",
-// ajuda geral e ajuda relacionada à conta. Protegida por rate limit por IP.
+// Entrada pública (com ou sem conta autenticada) para "Adicionar local",
+// relato de estabelecimento inexistente, ajuda geral e ajuda de conta.
+// Protegida por rate limit por IP.
 export default createRouter()
   .use(controller.shareDatabaseConnection)
   .use(controller.injectAnonymousOrUser)

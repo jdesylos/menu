@@ -1,10 +1,15 @@
 import database from "infra/database.js";
+import email from "infra/email.js";
 import place from "models/place.js";
 import supportRequest from "models/supportRequest.js";
 
 jest.mock("infra/database.js", () => ({
   query: jest.fn(),
   withTransaction: jest.fn(),
+}));
+
+jest.mock("infra/email.js", () => ({
+  send: jest.fn(),
 }));
 
 jest.mock("models/place.js", () => ({
@@ -26,10 +31,17 @@ describe("models/supportRequest.js", () => {
     expect(defaultInfo.contact.secondary_url).toBeNull();
     expect(defaultInfo.categories.map((c) => c.id)).toEqual([
       "missing_place",
+      "nonexistent_place",
       "account_help",
       "general_help",
     ]);
-    expect(defaultInfo.guidance.length).toBeGreaterThanOrEqual(2);
+    expect(defaultInfo.categories[0].title).toBe("Adicionar local");
+    expect(defaultInfo.guidance.length).toBeGreaterThanOrEqual(3);
+    expect(
+      defaultInfo.guidance
+        .find((g) => g.id === "missing_place")
+        .steps.join(" "),
+    ).toContain("Adicionar local");
 
     process.env.SUPPORT_CONTACT_EMAIL = "ajuda@menuspoiler.com.br";
     process.env.SUPPORT_CONTACT_URL = "https://wa.me/5511999999999";
@@ -88,10 +100,120 @@ describe("models/supportRequest.js", () => {
     expect(values[1]).toBe("user-1");
     expect(values[2]).toBe("maria");
     expect(values[3]).toBe("maria@menuspoiler.com.br");
-    expect(values[7]).toBe("Boteco Central");
-    expect(values[8]).toBe("Perto da praça da Sé");
-    expect(values[9]).toBeNull();
+    expect(values[7]).toBeNull();
+    expect(values[8]).toBe("Boteco Central");
+    expect(values[9]).toBe("Perto da praça da Sé");
     expect(values[10]).toBeNull();
+    expect(values[11]).toBeNull();
+  });
+
+  test("create supports nonexistent_place linked to an existing place", async () => {
+    const placeId = "33333333-3333-4333-8333-333333333333";
+
+    await expect(
+      supportRequest.create(
+        { features: ["create:session"] },
+        { category: "nonexistent_place", place_id: placeId },
+      ),
+    ).rejects.toMatchObject({ statusCode: 401 });
+
+    await expect(
+      supportRequest.create(
+        { id: "user-1", username: "maria", email: "maria@menuspoiler.com.br" },
+        { category: "nonexistent_place", place_id: "nao-e-uuid" },
+      ),
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    place.findOneById.mockResolvedValue({
+      id: placeId,
+      name: "Senhor Empanadas",
+      street: "Rua Augusta, 120",
+      neighborhood: "Consolação",
+      locality: "São Paulo",
+      region: "SP",
+      latitude: -23.5531,
+      longitude: -46.6589,
+    });
+
+    database.query.mockResolvedValueOnce({
+      rows: [
+        {
+          id: "req-nonexistent-1",
+          category: "nonexistent_place",
+          status: "open",
+          place_id: placeId,
+          place_name: "Senhor Empanadas",
+        },
+      ],
+    });
+
+    const created = await supportRequest.create(
+      { id: "user-1", username: "maria", email: "maria@menuspoiler.com.br" },
+      {
+        category: "nonexistent_place",
+        place_id: placeId,
+        message: "O ponto virou uma farmácia.",
+      },
+    );
+
+    expect(place.findOneById).toHaveBeenCalledWith(placeId);
+    expect(created.id).toBe("req-nonexistent-1");
+    const values = database.query.mock.calls[0][0].values;
+    expect(values[0]).toBe("nonexistent_place");
+    expect(values[7]).toBe(placeId);
+    expect(values[8]).toBe("Senhor Empanadas");
+    expect(values[9]).toBe("Rua Augusta, 120, Consolação, São Paulo, SP");
+    expect(values[10]).toBe(-23.5531);
+    expect(values[11]).toBe(-46.6589);
+  });
+
+  test("sendResolutionEmail sends tailored notice when contact_email exists", async () => {
+    expect(await supportRequest.sendResolutionEmail({ id: "1" })).toBe(false);
+    expect(email.send).not.toHaveBeenCalled();
+
+    const sent = await supportRequest.sendResolutionEmail({
+      id: "req-1",
+      category: "missing_place",
+      contact_email: "cliente@menuspoiler.com.br",
+      resolved_place_id: "22222222-2222-4222-8222-222222222222",
+      resolved_place_name: "Casa da Dona Rosa",
+      resolution_note: "Estabelecimento conferido e publicado.",
+    });
+
+    expect(sent).toBe(true);
+    expect(email.send).toHaveBeenCalledTimes(1);
+    const mail = email.send.mock.calls[0][0];
+    expect(mail.to).toBe("cliente@menuspoiler.com.br");
+    expect(mail.subject).toContain("adicionar local");
+    expect(mail.text).toContain("Casa da Dona Rosa");
+    expect(mail.text).toContain("Estabelecimento conferido e publicado.");
+    expect(mail.html).toContain("#27C4F4");
+    expect(mail.html).toContain("Casa da Dona Rosa");
+    expect(mail.html).toContain(
+      "/cardapio/22222222-2222-4222-8222-222222222222",
+    );
+
+    const customSent = await supportRequest.sendResolutionEmail(
+      {
+        id: "req-2",
+        category: "missing_place",
+        contact_email: "cliente@menuspoiler.com.br",
+        resolved_place_name: "Casa da Dona Rosa",
+      },
+      {
+        subject: "Seu restaurante já está no mapa!",
+        text: "Olá! Já cadastramos o restaurante com o cardápio atualizado.",
+      },
+    );
+    expect(customSent).toBe(true);
+    const customMail = email.send.mock.calls[1][0];
+    expect(customMail.subject).toBe("Seu restaurante já está no mapa!");
+    expect(customMail.text).toBe(
+      "Olá! Já cadastramos o restaurante com o cardápio atualizado.",
+    );
+    expect(customMail.html).toContain(
+      "Olá! Já cadastramos o restaurante com o cardápio atualizado.",
+    );
   });
 
   test("create validates coordinate pairs and rejects unknown sensitive fields like password", async () => {

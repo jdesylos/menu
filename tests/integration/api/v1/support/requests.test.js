@@ -30,10 +30,12 @@ describe("Support info & public/user requests (Cláusula 1.2)", () => {
     expect(body.contact.email).toBe("contato@menuspoiler.com.br");
     expect(body.categories.map((c) => c.id)).toEqual([
       "missing_place",
+      "nonexistent_place",
       "account_help",
       "general_help",
     ]);
-    expect(body.guidance.length).toBeGreaterThanOrEqual(2);
+    expect(body.categories[0].title).toBe("Adicionar local");
+    expect(body.guidance.length).toBeGreaterThanOrEqual(3);
   });
 
   test("Requires login for missing_place (auto-collecting user) while allowing anonymous help with email", async () => {
