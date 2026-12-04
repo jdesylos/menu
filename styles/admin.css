@@ -333,14 +333,14 @@
 
 .adm-kpi-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   margin-bottom: 10px;
 }
 
 @media (max-width: 900px) {
   .adm-kpi-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -730,6 +730,18 @@
   gap: 8px 10px;
 }
 
+.adm-street-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 125px;
+  gap: 8px 10px;
+}
+
+@media (max-width: 520px) {
+  .adm-street-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 .adm-field {
   display: flex;
   flex-direction: column;
@@ -866,6 +878,61 @@
   border-radius: 8px;
   background: #f8fbfc;
   border: 1px solid #d8e1e8;
+}
+
+.adm-support-location-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.adm-support-location-box {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid #d8e1e8;
+  background: #ffffff;
+  font-size: 0.78125rem;
+  line-height: 1.4;
+}
+
+.adm-support-location-box.is-gps {
+  background: #fef9f0;
+  border-color: #f3d19e;
+}
+
+.adm-support-location-label {
+  display: block;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #6c7c87;
+  margin-bottom: 2px;
+}
+
+.adm-support-message-box {
+  margin: 6px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #e8f7fd;
+  border: 1px solid #9edbf2;
+  border-left: 3px solid #27c4f4;
+  color: #0e1d26;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.adm-support-message-box .adm-support-location-label {
+  color: #0b5d78;
+  margin-bottom: 4px;
+}
+
+.adm-audit-sub {
+  font-size: 0.75rem;
+  color: #6c7c87;
+  line-height: 1.35;
 }
 
 .adm-alert {
@@ -1125,6 +1192,41 @@
   border-radius: 12px;
   padding: 16px;
   border: 1px solid #d8e1e8;
+}
+
+.adm-modal-wide {
+  width: fit-content;
+  min-width: min(94vw, 760px);
+  max-width: 96vw;
+  max-height: 92vh;
+  padding: 18px 20px;
+}
+
+.adm-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.adm-modal-summary {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8fbfc;
+  border: 1px solid #d8e1e8;
+  font-size: 0.78125rem;
+  line-height: 1.4;
+  margin-bottom: 12px;
+}
+
+.adm-textarea-adaptive {
+  min-width: min(calc(94vw - 42px), 718px);
+  max-width: calc(96vw - 42px);
+  min-height: 180px;
+  max-height: 46vh;
+  overflow-y: auto;
+  line-height: 1.45;
 }
 
 .adm-auth-page {

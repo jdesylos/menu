@@ -4,6 +4,7 @@ import { useState } from "react";
 import AdminLayout from "components/admin/AdminLayout.js";
 import ConfirmModal from "components/admin/ConfirmModal.js";
 import EditorCardapio from "components/admin/EditorCardapio.js";
+import EmailComposerModal from "components/admin/EmailComposerModal.js";
 import PanelCard from "components/admin/PanelCard.js";
 import PlaceForm from "components/admin/PlaceForm.js";
 import database from "infra/database.js";
@@ -15,7 +16,10 @@ import {
   hasFeature,
 } from "lib/adminApi.js";
 import { requireAdmin } from "lib/adminAuth.js";
+import { buildPlaceActionEmail } from "lib/supportEmailTemplate.js";
+import authorization from "models/authorization.js";
 import menuAdmin from "models/menuAdmin.js";
+import supportRequest from "models/supportRequest.js";
 
 function serialize(value) {
   return JSON.parse(JSON.stringify(value));
@@ -25,7 +29,7 @@ export async function getServerSideProps(context) {
   try {
     return await requireAdmin(context, {
       requiredFeature: "manage:place",
-      fetchExtra: async () => {
+      fetchExtra: async (adminUser) => {
         const placeId = context.params?.id;
         const {
           place: found,
@@ -33,16 +37,23 @@ export async function getServerSideProps(context) {
           history,
         } = await menuAdmin.findPlaceMenus(placeId);
 
-        const sugResult = await database.query({
-          text: `
-            SELECT id, kind, status, changes, created_at
-            FROM place_suggestions
-            WHERE place_id = $1 OR duplicate_of = $1
-            ORDER BY created_at DESC
-            LIMIT 10
-          ;`,
-          values: [found.id],
-        });
+        const canManageSupport = hasFeature(adminUser, "manage:support");
+
+        const [sugResult, openSupportRaw] = await Promise.all([
+          database.query({
+            text: `
+              SELECT id, kind, status, changes, created_at
+              FROM place_suggestions
+              WHERE place_id = $1 OR duplicate_of = $1
+              ORDER BY created_at DESC
+              LIMIT 10
+            ;`,
+            values: [found.id],
+          }),
+          canManageSupport
+            ? supportRequest.listOpenByPlaceId(found.id)
+            : Promise.resolve([]),
+        ]);
 
         const refSuggestion = sugResult.rows.find(
           (row) =>
@@ -51,10 +62,15 @@ export async function getServerSideProps(context) {
             Number.isFinite(Number(row.changes.longitude)),
         );
 
+        const openSupportRequests = openSupportRaw.map((item) =>
+          authorization.filterOutput(adminUser, "read:support_request", item),
+        );
+
         return {
           initialPlace: serialize(found),
           initialMenu: serialize(latest_menu),
           initialHistory: serialize(history),
+          initialOpenSupportRequests: serialize(openSupportRequests),
           referencia: refSuggestion
             ? {
                 latitude: Number(refSuggestion.changes.latitude),
@@ -80,23 +96,166 @@ export default function AdminEstabelecimentoDetalhe({
   initialPlace,
   initialMenu,
   initialHistory,
+  initialOpenSupportRequests,
   referencia,
 }) {
   const router = useRouter();
   const [local, setLocal] = useState(initialPlace);
   const [historico, setHistorico] = useState(initialHistory || []);
+  const [openRequests, setOpenRequests] = useState(
+    initialOpenSupportRequests || [],
+  );
   const [salvandoLocal, setSalvandoLocal] = useState(false);
   const [reason, setReason] = useState("admin_removed");
   const [duplicateOf, setDuplicateOf] = useState("");
   const [processandoStatus, setProcessandoStatus] = useState(false);
   const [confirmExcluir, setConfirmExcluir] = useState(false);
   const [excluindo, setExcluindo] = useState(false);
+  const [emailModal, setEmailModal] = useState(null);
   const [erro, setErro] = useState(null);
   const [sucesso, setSucesso] = useState(null);
 
   const canManageMenu = hasFeature(adminUser, "manage:menu");
   const canPhysicalDelete =
     local?.source === "admin" && historico.length === 0 && !local.duplicate_of;
+
+  function abrirSugestaoEmail(action, placeObj, targetReq = openRequests[0]) {
+    if (!targetReq) return;
+    if (!targetReq.contact_email) {
+      return;
+    }
+    const defaults = buildPlaceActionEmail({
+      action,
+      placeName: placeObj?.name || local?.name,
+    });
+    const badgeMap = {
+      hide: { label: "Local ocultado do mapa", tone: "amber" },
+      delete: { label: "Local excluído", tone: "red" },
+      restore: { label: "Local restaurado no mapa", tone: "green" },
+      update: { label: "Local atualizado", tone: "blue" },
+    };
+    const meta = badgeMap[action] || {
+      label: "Solicitação em aberto",
+      tone: "blue",
+    };
+
+    setEmailModal({
+      requestId: targetReq.id,
+      contactEmail: targetReq.contact_email,
+      action,
+      deleteAfter: false,
+      badge: meta.label,
+      badgeTone: meta.tone,
+      placeName: placeObj?.name || local?.name,
+      subject: defaults.subject,
+      body: defaults.text,
+      error: null,
+      sending: false,
+    });
+  }
+
+  async function concluirSolicitacaoDoBanner(reqItem) {
+    setErro(null);
+    setSucesso(null);
+    try {
+      await apiFetch(
+        `/api/v1/admin/support-requests/${encodeURIComponent(reqItem.id)}`,
+        {
+          method: "PATCH",
+          body: {
+            status: "resolved",
+            resolution_note: local?.hidden_at
+              ? "Estabelecimento ocultado do mapa pela equipe."
+              : "Solicitação conferida e resolvida pela equipe.",
+            notify_user: false,
+          },
+        },
+      );
+      setOpenRequests((prev) => prev.filter((item) => item.id !== reqItem.id));
+      setSucesso("Solicitação vinculada marcada como resolvida.");
+    } catch (error) {
+      setErro(error.message);
+    }
+  }
+
+  async function confirmarEmailModal({ notifyUser }) {
+    if (!emailModal || emailModal.sending) return;
+
+    const subject = emailModal.subject.trim();
+    const body = emailModal.body.trim();
+    if (notifyUser && (!subject || !body)) {
+      setEmailModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              error: "Preencha o assunto e a mensagem antes de enviar.",
+            }
+          : null,
+      );
+      return;
+    }
+
+    setEmailModal((prev) =>
+      prev ? { ...prev, sending: true, error: null } : null,
+    );
+
+    try {
+      const saved = await apiFetch(
+        `/api/v1/admin/support-requests/${encodeURIComponent(emailModal.requestId)}`,
+        {
+          method: "PATCH",
+          body: {
+            status: "resolved",
+            resolution_note:
+              emailModal.action === "hide" || emailModal.action === "delete"
+                ? "Estabelecimento removido do mapa após verificação do relato."
+                : "Solicitação atendida pela administração.",
+            notify_user: notifyUser,
+            ...(notifyUser ? { email_subject: subject, email_body: body } : {}),
+          },
+        },
+      );
+
+      if (notifyUser && saved?.email_error) {
+        setEmailModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                sending: false,
+                error:
+                  "A solicitação foi concluída, mas houve falha ao enviar o e-mail. Tente novamente ou conclua sem enviar.",
+              }
+            : null,
+        );
+        return;
+      }
+
+      setOpenRequests((prev) =>
+        prev.filter((item) => item.id !== emailModal.requestId),
+      );
+      const shouldDelete = emailModal.deleteAfter;
+      const notifiedEmail = emailModal.contactEmail;
+      setEmailModal(null);
+
+      if (shouldDelete) {
+        await apiFetch(`/api/v1/admin/places/${encodeURIComponent(local.id)}`, {
+          method: "DELETE",
+        });
+        router.push("/admin");
+        return;
+      }
+
+      setSucesso(
+        notifyUser
+          ? `Solicitação concluída e e-mail enviado para ${notifiedEmail}.`
+          : "Solicitação vinculada marcada como resolvida.",
+      );
+    } catch (error) {
+      setEmailModal((prev) =>
+        prev ? { ...prev, sending: false, error: error.message } : null,
+      );
+    }
+  }
 
   async function salvarLocal(payload) {
     setErro(null);
@@ -109,6 +268,7 @@ export default function AdminEstabelecimentoDetalhe({
       );
       setLocal(updated);
       setSucesso("Dados do estabelecimento atualizados.");
+      abrirSugestaoEmail("update", updated);
     } catch (error) {
       setErro(error.message);
     } finally {
@@ -134,6 +294,7 @@ export default function AdminEstabelecimentoDetalhe({
       );
       setLocal(updated);
       setSucesso("Estabelecimento excluído do mapa.");
+      abrirSugestaoEmail("hide", updated);
     } catch (error) {
       setErro(error.message);
     } finally {
@@ -152,6 +313,7 @@ export default function AdminEstabelecimentoDetalhe({
       );
       setLocal(updated);
       setSucesso("Estabelecimento restaurado no mapa.");
+      abrirSugestaoEmail("restore", updated);
     } catch (error) {
       setErro(error.message);
     } finally {
@@ -160,6 +322,29 @@ export default function AdminEstabelecimentoDetalhe({
   }
 
   async function excluirDefinitivo() {
+    const reqComEmail = openRequests.find((item) => item.contact_email);
+    if (reqComEmail) {
+      const defaults = buildPlaceActionEmail({
+        action: "delete",
+        placeName: local?.name,
+      });
+      setConfirmExcluir(false);
+      setEmailModal({
+        requestId: reqComEmail.id,
+        contactEmail: reqComEmail.contact_email,
+        action: "delete",
+        deleteAfter: true,
+        badge: "Confirmar exclusão e e-mail",
+        badgeTone: "red",
+        placeName: local?.name,
+        subject: defaults.subject,
+        body: defaults.text,
+        error: null,
+        sending: false,
+      });
+      return;
+    }
+
     setErro(null);
     setExcluindo(true);
     try {
@@ -216,6 +401,65 @@ export default function AdminEstabelecimentoDetalhe({
       {sucesso ? (
         <div className="adm-alert adm-alert-success" role="status">
           {sucesso}
+        </div>
+      ) : null}
+
+      {openRequests.length > 0 ? (
+        <div className="adm-alert adm-alert-info">
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            Solicitação de suporte em aberto para este estabelecimento
+          </div>
+          {openRequests.map((reqItem) => (
+            <div
+              key={reqItem.id}
+              style={{
+                marginTop: 6,
+                paddingTop: 6,
+                borderTop: "1px solid #bdeaf9",
+              }}
+            >
+              <div>
+                <strong>Solicitante:</strong>{" "}
+                {reqItem.contact_email || reqItem.user_username || "Usuário"} •{" "}
+                <span className="adm-muted">
+                  {formatShortDate(reqItem.created_at)}
+                </span>
+              </div>
+              {reqItem.message ? (
+                <div className="adm-support-message-box">
+                  <span className="adm-support-location-label">
+                    Mensagem enviada pelo usuário
+                  </span>
+                  <div>{reqItem.message}</div>
+                </div>
+              ) : null}
+              <div className="adm-row" style={{ marginTop: 6 }}>
+                {reqItem.contact_email ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      abrirSugestaoEmail(
+                        local?.hidden_at ? "hide" : "update",
+                        local,
+                        reqItem,
+                      )
+                    }
+                    className="adm-btn adm-btn-primary adm-btn-xs"
+                  >
+                    Concluir e enviar e-mail
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => concluirSolicitacaoDoBanner(reqItem)}
+                    className="adm-btn adm-btn-primary adm-btn-xs"
+                  >
+                    Concluir solicitação
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       ) : null}
 
@@ -361,6 +605,50 @@ export default function AdminEstabelecimentoDetalhe({
         carregando={excluindo}
         onConfirmar={excluirDefinitivo}
         onCancelar={() => setConfirmExcluir(false)}
+      />
+
+      <EmailComposerModal
+        aberto={Boolean(emailModal)}
+        badge={emailModal?.badge || "Atendimento"}
+        badgeTone={emailModal?.badgeTone || "blue"}
+        titulo={
+          emailModal?.deleteAfter
+            ? "Avisar solicitante e apagar estabelecimento"
+            : "Enviar e-mail e concluir solicitação"
+        }
+        subtitulo={
+          emailModal
+            ? `Revise ou personalize o retorno para ${emailModal.contactEmail}.`
+            : null
+        }
+        summaryTitle={emailModal?.placeName || local?.name}
+        subject={emailModal?.subject || ""}
+        body={emailModal?.body || ""}
+        erro={emailModal?.error || null}
+        enviando={Boolean(emailModal?.sending)}
+        confirmLabel={
+          emailModal?.deleteAfter
+            ? "Enviar e-mail e apagar local"
+            : "Enviar e-mail e concluir"
+        }
+        sendingLabel="Processando…"
+        skipLabel={
+          emailModal?.deleteAfter
+            ? "Apagar sem enviar e-mail"
+            : "Concluir sem enviar e-mail"
+        }
+        closeLabel="Agora não"
+        onChangeSubject={(value) =>
+          setEmailModal((prev) => (prev ? { ...prev, subject: value } : null))
+        }
+        onChangeBody={(value) =>
+          setEmailModal((prev) => (prev ? { ...prev, body: value } : null))
+        }
+        onConfirm={() => confirmarEmailModal({ notifyUser: true })}
+        onSkip={() => confirmarEmailModal({ notifyUser: false })}
+        onClose={() => {
+          if (!emailModal?.sending) setEmailModal(null);
+        }}
       />
     </AdminLayout>
   );
