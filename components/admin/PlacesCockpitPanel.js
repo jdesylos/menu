@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { useRouter } from "next/router";
 import { useEffect, useRef, useState } from "react";
+import EmailComposerModal from "components/admin/EmailComposerModal.js";
 import PanelCard, {
   PaginationBar,
   SearchIcon,
@@ -8,6 +9,8 @@ import PanelCard, {
 } from "components/admin/PanelCard.js";
 import PlaceForm from "components/admin/PlaceForm.js";
 import { apiFetch } from "lib/adminApi.js";
+import { parseApproximateAddress } from "lib/geocode.js";
+import { buildResolutionEmailContent } from "lib/supportEmailTemplate.js";
 
 const REASON_LABELS = {
   admin_removed: "Excluído no painel",
@@ -41,6 +44,7 @@ export default function PlacesCockpitPanel({
   const [mostrarNovo, setMostrarNovo] = useState(false);
   const [activePrefill, setActivePrefill] = useState(null);
   const [concluirSolicitacao, setConcluirSolicitacao] = useState(true);
+  const [notificarSolicitante, setNotificarSolicitante] = useState(true);
   const [q, setQ] = useState(initialQuery?.q || "");
   const [visibility, setVisibility] = useState(
     initialQuery?.visibility || "all",
@@ -49,6 +53,7 @@ export default function PlacesCockpitPanel({
   const [resultado, setResultado] = useState(initialPlaces);
   const [buscando, setBuscando] = useState(false);
   const [criando, setCriando] = useState(false);
+  const [emailModal, setEmailModal] = useState(null);
   const [erro, setErro] = useState(null);
   const lastSeqRef = useRef(0);
   const lastPrefillSeqRef = useRef(0);
@@ -108,39 +113,173 @@ export default function PlacesCockpitPanel({
     setErro(null);
     setActivePrefill(prefillCommand);
     setConcluirSolicitacao(true);
+    setNotificarSolicitante(Boolean(prefillCommand.contactEmail));
     setMostrarNovo(true);
   }, [prefillCommand]);
 
-  async function criarLocal(payload) {
-    setErro(null);
-    setCriando(true);
-    try {
+  function fecharModalParaEdicao() {
+    if (!emailModal || emailModal.sending) return;
+    if (emailModal.createdPlaceId) {
+      const targetPlaceId = emailModal.createdPlaceId;
+      setEmailModal(null);
+      router.push(`/admin/estabelecimentos/${targetPlaceId}`);
+      return;
+    }
+    setEmailModal(null);
+  }
+
+  async function persistirLocalEFinalizar({
+    payload,
+    requestId = null,
+    conclude = false,
+    notifyUser = false,
+    emailSubject = null,
+    emailBody = null,
+    existingPlaceId = null,
+  }) {
+    let placeId = existingPlaceId;
+    if (!placeId) {
       const created = await apiFetch("/api/v1/admin/places", {
         method: "POST",
         body: payload,
       });
-      if (activePrefill?.requestId && concluirSolicitacao) {
-        try {
-          await apiFetch(
-            `/api/v1/admin/support-requests/${encodeURIComponent(activePrefill.requestId)}`,
-            {
-              method: "PATCH",
-              body: {
-                status: "resolved",
-                resolved_place_id: created.id,
-                resolution_note: "Estabelecimento cadastrado pelo painel.",
-              },
-            },
-          );
-          onSupportLinked?.();
-        } catch {
-          // O local já foi criado; segue para o detalhe normalmente.
-        }
+      placeId = created.id;
+    }
+
+    if (requestId && conclude) {
+      const saved = await apiFetch(
+        `/api/v1/admin/support-requests/${encodeURIComponent(requestId)}`,
+        {
+          method: "PATCH",
+          body: {
+            status: "resolved",
+            resolved_place_id: placeId,
+            resolution_note: "Estabelecimento cadastrado pelo painel.",
+            notify_user: notifyUser,
+            ...(notifyUser && emailSubject
+              ? { email_subject: emailSubject }
+              : {}),
+            ...(notifyUser && emailBody ? { email_body: emailBody } : {}),
+          },
+        },
+      );
+      onSupportLinked?.();
+
+      if (notifyUser && saved?.email_error) {
+        return { placeId, emailError: true };
       }
-      router.push(`/admin/estabelecimentos/${created.id}`);
+    }
+
+    return { placeId, emailError: false };
+  }
+
+  async function criarLocal(payload) {
+    setErro(null);
+
+    if (
+      activePrefill?.requestId &&
+      concluirSolicitacao &&
+      activePrefill.contactEmail &&
+      notificarSolicitante
+    ) {
+      const defaults = buildResolutionEmailContent({
+        category: "missing_place",
+        resolved_place_id: "pending",
+        resolved_place_name: payload.name,
+        place_name: payload.name,
+      });
+      setEmailModal({
+        requestId: activePrefill.requestId,
+        payload,
+        createdPlaceId: null,
+        contactEmail: activePrefill.contactEmail,
+        subject: defaults.subject,
+        body: defaults.text,
+        error: null,
+        sending: false,
+      });
+      return;
+    }
+
+    setCriando(true);
+    try {
+      const { placeId } = await persistirLocalEFinalizar({
+        payload,
+        requestId: activePrefill?.requestId || null,
+        conclude: Boolean(activePrefill?.requestId && concluirSolicitacao),
+        notifyUser: false,
+      });
+      router.push(`/admin/estabelecimentos/${placeId}`);
     } catch (error) {
       setErro(error.message);
       setCriando(false);
+    }
+  }
+
+  async function confirmarCriacaoNoPopup({ notifyUser }) {
+    if (!emailModal || emailModal.sending) return;
+
+    const subject = emailModal.subject.trim();
+    const body = emailModal.body.trim();
+    if (notifyUser && (!subject || !body)) {
+      setEmailModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              error: "Preencha o assunto e a mensagem antes de enviar.",
+            }
+          : null,
+      );
+      return;
+    }
+
+    setEmailModal((prev) =>
+      prev ? { ...prev, sending: true, error: null } : null,
+    );
+
+    let createdPlaceId = emailModal.createdPlaceId;
+    try {
+      const result = await persistirLocalEFinalizar({
+        payload: emailModal.payload,
+        requestId: emailModal.requestId,
+        conclude: true,
+        notifyUser,
+        emailSubject: subject,
+        emailBody: body,
+        existingPlaceId: createdPlaceId,
+      });
+      createdPlaceId = result.placeId;
+
+      if (result.emailError) {
+        setEmailModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                createdPlaceId,
+                sending: false,
+                error:
+                  "O estabelecimento foi criado e a solicitação foi concluída, mas houve falha ao enviar o e-mail. Tente novamente ou abra o local sem enviar.",
+              }
+            : null,
+        );
+        return;
+      }
+
+      setEmailModal(null);
+      router.push(`/admin/estabelecimentos/${createdPlaceId}`);
+    } catch (error) {
+      setEmailModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              createdPlaceId,
+              sending: false,
+              error:
+                error.message ||
+                "Não foi possível concluir o cadastro. Feche para revisar os campos do estabelecimento.",
+            }
+          : null,
+      );
     }
   }
 
@@ -191,7 +330,7 @@ export default function PlacesCockpitPanel({
             }}
             className="adm-btn adm-btn-primary adm-btn-xs"
           >
-            {mostrarNovo ? "Fechar" : "+ Novo local"}
+            {mostrarNovo ? "Fechar" : "+ Adicionar local"}
           </button>
         </>
       }
@@ -215,71 +354,126 @@ export default function PlacesCockpitPanel({
               className="adm-alert adm-alert-info"
               style={{ marginBottom: 10 }}
             >
-              <div style={{ fontWeight: 600, marginBottom: 2 }}>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>
                 Pré-preenchido a partir da solicitação de suporte
               </div>
-              <div>
-                Endereço aproximado: {activePrefill.approximateAddress || "—"}
-                {activePrefill.message
-                  ? ` • Obs.: ${activePrefill.message}`
-                  : ""}
-                {activePrefill.latitude === null ||
-                activePrefill.latitude === undefined
-                  ? " • Sem GPS enviado (ajuste o pino no mapa)"
-                  : ""}
+              <div className="adm-support-location-grid">
+                <div className="adm-support-location-box">
+                  <span className="adm-support-location-label">
+                    Endereço informado pelo usuário
+                  </span>
+                  <span>
+                    {activePrefill.approximateAddress || "Não informado"}
+                  </span>
+                  {activePrefill.message ? (
+                    <div className="adm-muted" style={{ marginTop: 2 }}>
+                      Obs.: {activePrefill.message}
+                    </div>
+                  ) : null}
+                </div>
+                <div className="adm-support-location-box is-gps">
+                  <span className="adm-support-location-label">
+                    Localização GPS capturada
+                  </span>
+                  {activePrefill.latitude !== null &&
+                  activePrefill.latitude !== undefined ? (
+                    <span className="adm-mono adm-tnum">
+                      {Number(activePrefill.latitude).toFixed(5)},{" "}
+                      {Number(activePrefill.longitude).toFixed(5)}
+                    </span>
+                  ) : (
+                    <span>Não enviada pelo aparelho</span>
+                  )}
+                </div>
               </div>
-              <label
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  marginTop: 6,
-                  fontSize: "0.75rem",
-                  cursor: "pointer",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={concluirSolicitacao}
-                  onChange={(event) =>
-                    setConcluirSolicitacao(event.target.checked)
-                  }
-                />
-                <span>Concluir solicitação automaticamente ao criar local</span>
-              </label>
+              <div className="adm-row" style={{ marginTop: 6 }}>
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: "0.75rem",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={concluirSolicitacao}
+                    onChange={(event) =>
+                      setConcluirSolicitacao(event.target.checked)
+                    }
+                  />
+                  <span>
+                    Concluir solicitação automaticamente ao criar local
+                  </span>
+                </label>
+                {concluirSolicitacao && activePrefill.contactEmail ? (
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      fontSize: "0.75rem",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={notificarSolicitante}
+                      onChange={(event) =>
+                        setNotificarSolicitante(event.target.checked)
+                      }
+                    />
+                    <span>
+                      Avisar por e-mail ({activePrefill.contactEmail})
+                    </span>
+                  </label>
+                ) : null}
+              </div>
             </div>
           ) : null}
 
           <PlaceForm
             key={activePrefill ? `prefill-${activePrefill.seq}` : "new-place"}
-            initialValues={
-              activePrefill
-                ? {
-                    name: activePrefill.name || "",
-                    street: (activePrefill.approximateAddress || "").slice(
-                      0,
-                      200,
-                    ),
-                    latitude:
-                      activePrefill.latitude !== null &&
-                      activePrefill.latitude !== undefined
-                        ? activePrefill.latitude
-                        : -23.55052,
-                    longitude:
-                      activePrefill.longitude !== null &&
-                      activePrefill.longitude !== undefined
-                        ? activePrefill.longitude
-                        : -46.633308,
-                  }
-                : null
-            }
+            initialValues={(() => {
+              if (!activePrefill) return null;
+              const parsed = parseApproximateAddress(
+                activePrefill.approximateAddress || "",
+              );
+              const details = activePrefill.placeDetails || {};
+              return {
+                name: activePrefill.name || "",
+                category: details.category || "",
+                street: details.street || parsed.street,
+                number: details.number || parsed.number,
+                neighborhood: details.neighborhood || parsed.neighborhood,
+                locality: details.locality || parsed.locality,
+                region: details.region || parsed.region,
+                postcode: details.postcode || parsed.postcode,
+                latitude:
+                  activePrefill.latitude !== null &&
+                  activePrefill.latitude !== undefined
+                    ? activePrefill.latitude
+                    : -23.55052,
+                longitude:
+                  activePrefill.longitude !== null &&
+                  activePrefill.longitude !== undefined
+                    ? activePrefill.longitude
+                    : -46.633308,
+              };
+            })()}
+            autoGeocodeOnMount={Boolean(
+              activePrefill?.approximateAddress ||
+              activePrefill?.placeDetails?.street ||
+              activePrefill?.placeDetails?.postcode,
+            )}
             referencia={
               activePrefill?.latitude !== null &&
               activePrefill?.latitude !== undefined
                 ? {
                     latitude: activePrefill.latitude,
                     longitude: activePrefill.longitude,
-                    label: "Localização enviada pelo usuário",
+                    label: "Localização GPS capturada pelo aparelho",
                   }
                 : null
             }
@@ -411,12 +605,6 @@ export default function PlacesCockpitPanel({
 
                 <div className="adm-row-right">
                   <Link
-                    href={`/admin/estabelecimentos/${item.id}#cardapio`}
-                    className="adm-btn adm-btn-secondary adm-btn-xs"
-                  >
-                    Cardápio
-                  </Link>
-                  <Link
                     href={`/admin/estabelecimentos/${item.id}`}
                     className="adm-btn adm-btn-secondary adm-btn-xs"
                   >
@@ -434,6 +622,61 @@ export default function PlacesCockpitPanel({
         hasNext={Boolean(resultado?.has_next)}
         busy={buscando}
         onPageChange={(nextPage) => buscarLocais({ nextPage, nextQ: q })}
+      />
+
+      <EmailComposerModal
+        aberto={Boolean(emailModal)}
+        badge={
+          emailModal?.createdPlaceId
+            ? "Local já salvo no mapa"
+            : "Revisão final antes de salvar"
+        }
+        badgeTone={emailModal?.createdPlaceId ? "green" : "blue"}
+        titulo="Confirmar criação e personalizar e-mail"
+        subtitulo={
+          emailModal
+            ? `Personalize o aviso de conclusão para ${emailModal.contactEmail} antes de finalizar.`
+            : null
+        }
+        summaryTitle={
+          emailModal
+            ? `${emailModal.payload?.name || ""}${emailModal.payload?.category ? ` • ${emailModal.payload.category}` : ""}`
+            : null
+        }
+        summaryMeta={
+          emailModal
+            ? `${formatAddress(emailModal.payload || {})} • ${Number(emailModal.payload?.latitude).toFixed(5)}, ${Number(emailModal.payload?.longitude).toFixed(5)}`
+            : null
+        }
+        subject={emailModal?.subject || ""}
+        body={emailModal?.body || ""}
+        erro={emailModal?.error || null}
+        enviando={Boolean(emailModal?.sending)}
+        confirmLabel={
+          emailModal?.createdPlaceId
+            ? "Tentar enviar e-mail"
+            : "Criar local e enviar e-mail"
+        }
+        sendingLabel="Finalizando…"
+        skipLabel={
+          emailModal?.createdPlaceId
+            ? "Abrir sem enviar e-mail"
+            : "Criar sem enviar e-mail"
+        }
+        closeLabel={
+          emailModal?.createdPlaceId
+            ? "Fechar e abrir local"
+            : "Fechar e voltar à edição"
+        }
+        onChangeSubject={(value) =>
+          setEmailModal((prev) => (prev ? { ...prev, subject: value } : null))
+        }
+        onChangeBody={(value) =>
+          setEmailModal((prev) => (prev ? { ...prev, body: value } : null))
+        }
+        onConfirm={() => confirmarCriacaoNoPopup({ notifyUser: true })}
+        onSkip={() => confirmarCriacaoNoPopup({ notifyUser: false })}
+        onClose={fecharModalParaEdicao}
       />
     </PanelCard>
   );

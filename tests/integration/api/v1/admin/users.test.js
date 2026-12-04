@@ -55,6 +55,8 @@ describe("Admin user management & audit logs", () => {
     expect(renameRes.status).toBe(200);
     expect((await renameRes.json()).username).toBe("usuariorenomeado");
 
+    await orchestrator.deleteAllEmails();
+
     const emailVerifyRes = await fetch(
       `${webserver.origin}/api/v1/admin/users/${target.id}`,
       {
@@ -69,9 +71,21 @@ describe("Admin user management & audit logs", () => {
     );
     expect(emailVerifyRes.status).toBe(202);
     const verifyBody = await emailVerifyRes.json();
+    expect(verifyBody.pending_email_change.id).toBeUndefined();
+    expect(verifyBody.pending_email_change.new_email).toBe(
+      "confirmado@menuspoiler.com.br",
+    );
+
+    const emails = await orchestrator.getEmails();
+    const confirmEmailMsg = emails.find((item) =>
+      item.recipients.includes("<confirmado@menuspoiler.com.br>"),
+    );
+    expect(confirmEmailMsg).toBeDefined();
+    const confirmTokenId = orchestrator.extractUUID(confirmEmailMsg.text);
+    expect(confirmTokenId).toBeTruthy();
 
     const confirmRes = await fetch(
-      `${webserver.origin}/api/v1/email-changes/${verifyBody.pending_email_change.id}`,
+      `${webserver.origin}/api/v1/email-changes/${confirmTokenId}`,
       { method: "PATCH" },
     );
     expect(confirmRes.status).toBe(200);

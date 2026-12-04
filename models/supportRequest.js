@@ -1,13 +1,22 @@
 import database from "infra/database.js";
+import email from "infra/email.js";
 import {
   NotFoundError,
   UnauthorizedError,
   ValidationError,
 } from "infra/errors.js";
+import webserver from "infra/webserver.js";
+import { renderBrandedEmailHtml } from "lib/emailLayout.js";
 import { CONTATO_SUPORTE } from "lib/identidade.js";
+import { buildResolutionEmailContent } from "lib/supportEmailTemplate.js";
 import place from "models/place.js";
 
-const CATEGORIES = ["missing_place", "general_help", "account_help"];
+const CATEGORIES = [
+  "missing_place",
+  "nonexistent_place",
+  "general_help",
+  "account_help",
+];
 const STATUSES = ["open", "in_progress", "resolved", "archived"];
 
 const CREATE_KEYS = [
@@ -17,7 +26,15 @@ const CREATE_KEYS = [
   "account_identifier",
   "subject",
   "message",
+  "place_id",
   "place_name",
+  "place_category",
+  "street",
+  "number",
+  "neighborhood",
+  "locality",
+  "region",
+  "postcode",
   "approximate_address",
   "latitude",
   "longitude",
@@ -160,9 +177,42 @@ function validateCreateInput(user, rawInput) {
     maxLength: 2000,
     fieldLabel: "mensagem",
   });
+  const placeId = cleanOptionalText(rawInput.place_id, {
+    maxLength: 64,
+    fieldLabel: "estabelecimento",
+    normalizeNfc: false,
+  });
   const placeName = cleanOptionalText(rawInput.place_name, {
     maxLength: 200,
     fieldLabel: "nome do estabelecimento",
+  });
+  const placeCategory = cleanOptionalText(rawInput.place_category, {
+    maxLength: 200,
+    fieldLabel: "categoria do estabelecimento",
+  });
+  const street = cleanOptionalText(rawInput.street, {
+    maxLength: 160,
+    fieldLabel: "rua / logradouro",
+  });
+  const number = cleanOptionalText(rawInput.number, {
+    maxLength: 32,
+    fieldLabel: "número",
+  });
+  const neighborhood = cleanOptionalText(rawInput.neighborhood, {
+    maxLength: 200,
+    fieldLabel: "bairro",
+  });
+  const locality = cleanOptionalText(rawInput.locality, {
+    maxLength: 200,
+    fieldLabel: "cidade",
+  });
+  const region = cleanOptionalText(rawInput.region, {
+    maxLength: 200,
+    fieldLabel: "estado (UF)",
+  });
+  const postcode = cleanOptionalText(rawInput.postcode, {
+    maxLength: 200,
+    fieldLabel: "CEP",
   });
   const approximateAddress = cleanOptionalText(rawInput.approximate_address, {
     maxLength: 400,
@@ -170,10 +220,23 @@ function validateCreateInput(user, rawInput) {
   });
   const { latitude, longitude } = parseOptionalCoordinates(rawInput);
 
+  const placeDetails = buildPlaceDetails({
+    category: placeCategory,
+    street,
+    number,
+    neighborhood,
+    locality,
+    region,
+    postcode,
+  });
+  const resolvedApproximateAddress =
+    approximateAddress || formatStructuredPlaceAddress(placeDetails);
+
   if (category === "missing_place") {
     if (!user?.id) {
       throw new UnauthorizedError({
-        message: "Você precisa estar conectado para sugerir um local no mapa.",
+        message:
+          "Você precisa estar conectado para adicionar um local no mapa.",
         action: "Entre na sua conta e tente novamente.",
       });
     }
@@ -183,13 +246,34 @@ function validateCreateInput(user, rawInput) {
         action: "Preencha place_name para enviar a solicitação.",
       });
     }
-    if (!approximateAddress) {
+    if (!resolvedApproximateAddress) {
       throw new ValidationError({
-        message: "Informe ao menos um endereço aproximado ou referência.",
-        action: "Preencha approximate_address (rua, bairro ou ponto próximo).",
+        message: "Informe o endereço do estabelecimento antes de enviar.",
+        action:
+          "Preencha rua, cidade e estado ou approximate_address para enviar a solicitação.",
+      });
+    }
+  } else if (category === "nonexistent_place") {
+    if (!user?.id) {
+      throw new UnauthorizedError({
+        message:
+          "Você precisa estar conectado para informar que um estabelecimento não existe mais.",
+        action: "Entre na sua conta e tente novamente.",
+      });
+    }
+    if (!placeId || !place.UUID_PATTERN.test(placeId)) {
+      throw new ValidationError({
+        message: "Informe um estabelecimento válido para relatar inexistência.",
+        action: "Selecione o estabelecimento no mapa e tente novamente.",
       });
     }
   } else {
+    if (!subject) {
+      throw new ValidationError({
+        message: "Informe o assunto do pedido de ajuda antes de enviar.",
+        action: "Preencha o campo subject para enviar a solicitação.",
+      });
+    }
     if (!message) {
       throw new ValidationError({
         message: "Descreva sua dúvida ou problema antes de enviar.",
@@ -227,29 +311,97 @@ function validateCreateInput(user, rawInput) {
     accountIdentifier: category === "account_help" ? accountIdentifier : null,
     subject,
     message,
-    placeName: category === "missing_place" ? placeName : null,
+    placeId: category === "nonexistent_place" ? placeId : null,
+    placeName:
+      category === "missing_place" || category === "nonexistent_place"
+        ? placeName
+        : null,
     approximateAddress:
-      category === "missing_place" ? approximateAddress : null,
-    latitude: category === "missing_place" ? latitude : null,
-    longitude: category === "missing_place" ? longitude : null,
+      category === "missing_place" || category === "nonexistent_place"
+        ? resolvedApproximateAddress
+        : null,
+    latitude:
+      category === "missing_place" || category === "nonexistent_place"
+        ? latitude
+        : null,
+    longitude:
+      category === "missing_place" || category === "nonexistent_place"
+        ? longitude
+        : null,
+    metadata:
+      category === "missing_place" && placeDetails
+        ? { place_details: placeDetails }
+        : {},
   };
 }
 
-// Registra pedidos de novos locais e ajuda geral/de conta. Mesmo quando inclui
-// local e GPS de referência, nunca cria ou altera `places` automaticamente.
+function buildPlaceDetails(fields) {
+  const details = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value) details[key] = value;
+  }
+  return Object.keys(details).length > 0 ? details : null;
+}
+
+function formatStructuredPlaceAddress(details) {
+  if (!details) return null;
+  const streetLine =
+    details.street && details.number
+      ? `${details.street}, ${details.number}`
+      : details.street || details.number || null;
+  const cityUf =
+    details.locality && details.region
+      ? `${details.locality}/${details.region}`
+      : details.locality || details.region || null;
+  const parts = [streetLine, details.neighborhood, cityUf, details.postcode]
+    .filter(Boolean)
+    .join(" - ");
+  return parts.length > 0 ? parts.slice(0, 400) : null;
+}
+
+function formatPlaceAddress(found) {
+  const parts = [
+    found.street,
+    found.neighborhood,
+    found.locality,
+    found.region,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(", ").slice(0, 400) : null;
+}
+
+// Registra pedidos de novos locais, relatos de estabelecimento inexistente e
+// ajuda geral/de conta. Nunca cria, oculta ou altera `places` automaticamente.
 async function create(user, rawInput) {
   const data = validateCreateInput(user, rawInput);
+
+  let placeId = data.placeId;
+  let placeName = data.placeName;
+  let approximateAddress = data.approximateAddress;
+  let latitude = data.latitude;
+  let longitude = data.longitude;
+
+  if (data.category === "nonexistent_place") {
+    const reportedPlace = await place.findOneById(data.placeId);
+    placeId = reportedPlace.id;
+    placeName = reportedPlace.name;
+    approximateAddress =
+      approximateAddress || formatPlaceAddress(reportedPlace);
+    if (latitude === null && longitude === null) {
+      latitude = reportedPlace.latitude ?? null;
+      longitude = reportedPlace.longitude ?? null;
+    }
+  }
 
   const result = await database.query({
     text: `
       INSERT INTO
         support_requests (
           category, status, user_id, contact_name, contact_email,
-          account_identifier, subject, message, place_name,
-          approximate_address, latitude, longitude
+          account_identifier, subject, message, place_id, place_name,
+          approximate_address, latitude, longitude, metadata
         )
       VALUES
-        ($1, 'open', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        ($1, 'open', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
       RETURNING
         *
     ;`,
@@ -261,10 +413,12 @@ async function create(user, rawInput) {
       data.accountIdentifier,
       data.subject,
       data.message,
-      data.placeName,
-      data.approximateAddress,
-      data.latitude,
-      data.longitude,
+      placeId,
+      placeName,
+      approximateAddress,
+      latitude,
+      longitude,
+      JSON.stringify(data.metadata ?? {}),
     ],
   });
 
@@ -293,6 +447,62 @@ async function listForUser(userId, { limit = 25 } = {}) {
   return result.rows;
 }
 
+async function listOpenByPlaceId(placeId) {
+  if (typeof placeId !== "string" || !place.UUID_PATTERN.test(placeId)) {
+    return [];
+  }
+  const result = await database.query({
+    text: `
+      SELECT
+        sr.*,
+        u.username AS user_username,
+        rp.name AS reported_place_name,
+        p.name AS resolved_place_name
+      FROM
+        support_requests sr
+        LEFT JOIN users u ON u.id = sr.user_id
+        LEFT JOIN places rp ON rp.id = sr.place_id
+        LEFT JOIN places p ON p.id = sr.resolved_place_id
+      WHERE
+        (sr.place_id = $1 OR sr.resolved_place_id = $1)
+        AND sr.status IN ('open', 'in_progress')
+      ORDER BY
+        sr.created_at DESC,
+        sr.id DESC
+    ;`,
+    values: [placeId],
+  });
+  return result.rows;
+}
+
+async function listOpenByUserId(userId) {
+  if (typeof userId !== "string" || !place.UUID_PATTERN.test(userId)) {
+    return [];
+  }
+  const result = await database.query({
+    text: `
+      SELECT
+        sr.*,
+        u.username AS user_username,
+        rp.name AS reported_place_name,
+        p.name AS resolved_place_name
+      FROM
+        support_requests sr
+        LEFT JOIN users u ON u.id = sr.user_id
+        LEFT JOIN places rp ON rp.id = sr.place_id
+        LEFT JOIN places p ON p.id = sr.resolved_place_id
+      WHERE
+        sr.user_id = $1
+        AND sr.status IN ('open', 'in_progress')
+      ORDER BY
+        sr.created_at DESC,
+        sr.id DESC
+    ;`,
+    values: [userId],
+  });
+  return result.rows;
+}
+
 function normalizePagination(query) {
   const rawPage = Number.parseInt(query?.page ?? "1", 10);
   const rawLimit = Number.parseInt(query?.limit ?? "12", 10);
@@ -307,7 +517,10 @@ async function listForAdmin(query = {}) {
   const category = CATEGORIES.includes(query?.category)
     ? query.category
     : "all";
-  const status = STATUSES.includes(query?.status) ? query.status : "all";
+  const status =
+    query?.status === "pending" || STATUSES.includes(query?.status)
+      ? query.status
+      : "all";
   const q = typeof query?.q === "string" ? query.q.trim() : "";
   const { page, limit, offset } = normalizePagination(query);
 
@@ -319,7 +532,9 @@ async function listForAdmin(query = {}) {
     conditions.push(`sr.category = $${values.length}`);
   }
 
-  if (status !== "all") {
+  if (status === "pending") {
+    conditions.push(`sr.status IN ('open', 'in_progress')`);
+  } else if (status !== "all") {
     values.push(status);
     conditions.push(`sr.status = $${values.length}`);
   }
@@ -333,6 +548,7 @@ async function listForAdmin(query = {}) {
       conditions.push(`(
         sr.id = ${idP}
         OR sr.user_id = ${idP}
+        OR sr.place_id = ${idP}
         OR sr.resolved_place_id = ${idP}
         OR LOWER(COALESCE(sr.place_name, '')) LIKE LOWER(${p}) ESCAPE '\\'
         OR LOWER(COALESCE(sr.contact_email, '')) LIKE LOWER(${p}) ESCAPE '\\'
@@ -381,12 +597,15 @@ async function listForAdmin(query = {}) {
           sr.*,
           u.username AS user_username,
           h.username AS handled_username,
-          p.name AS resolved_place_name
+          p.name AS resolved_place_name,
+          rp.name AS reported_place_name,
+          rp.hidden_at AS reported_place_hidden_at
         FROM
           support_requests sr
           LEFT JOIN users u ON u.id = sr.user_id
           LEFT JOIN users h ON h.id = sr.handled_by
           LEFT JOIN places p ON p.id = sr.resolved_place_id
+          LEFT JOIN places rp ON rp.id = sr.place_id
         ${whereClause}
         ORDER BY
           CASE sr.status
@@ -533,12 +752,15 @@ async function updateByAdmin(adminUser, id, rawInput) {
         sr.*,
         u.username AS user_username,
         h.username AS handled_username,
-        p.name AS resolved_place_name
+        p.name AS resolved_place_name,
+        rp.name AS reported_place_name,
+        rp.hidden_at AS reported_place_hidden_at
       FROM
         support_requests sr
         LEFT JOIN users u ON u.id = sr.user_id
         LEFT JOIN users h ON h.id = sr.handled_by
         LEFT JOIN places p ON p.id = sr.resolved_place_id
+        LEFT JOIN places rp ON rp.id = sr.place_id
       WHERE
         sr.id = $1
       LIMIT 1
@@ -552,20 +774,27 @@ async function updateByAdmin(adminUser, id, rawInput) {
 // Canal oficial de contato e orientações de ajuda (Cláusula 1.2) para consumo
 // direto pelo aplicativo e telas de suporte sem duplicar texto em clientes.
 function getSupportInfo() {
-  const email = process.env.SUPPORT_CONTACT_EMAIL?.trim() || CONTATO_SUPORTE;
+  const contactEmail =
+    process.env.SUPPORT_CONTACT_EMAIL?.trim() || CONTATO_SUPORTE;
   const secondaryChannel = process.env.SUPPORT_CONTACT_URL?.trim() || null;
 
   return {
     contact: {
-      email,
+      email: contactEmail,
       secondary_url: secondaryChannel,
     },
     categories: [
       {
         id: "missing_place",
-        title: "Não encontro o local",
+        title: "Adicionar local",
         description:
           "Entre na sua conta e informe o nome e o endereço aproximado do estabelecimento. A localização do aparelho é usada apenas como referência opcional.",
+      },
+      {
+        id: "nonexistent_place",
+        title: "Estabelecimento não existe mais",
+        description:
+          "Sinalize nos detalhes de um estabelecimento no mapa caso ele tenha fechado ou não exista mais, para análise da equipe.",
       },
       {
         id: "account_help",
@@ -587,20 +816,100 @@ function getSupportInfo() {
         steps: [
           "Tente recuperar a senha informando o e-mail cadastrado na tela inicial de entrada.",
           "Verifique sua caixa de spam ou lixo eletrônico caso o link não apareça em alguns minutos.",
-          `Se continuar sem conseguir acessar, envie um pedido em Ajuda com a conta ou escreva para ${email}.`,
+          `Se continuar sem conseguir acessar, envie um pedido em Ajuda com a conta ou escreva para ${contactEmail}.`,
         ],
       },
       {
         id: "missing_place",
         title: "Estabelecimento não aparece no mapa",
         steps: [
-          "Entre na sua conta, toque em Não encontro o local e informe o nome e a rua ou bairro aproximados.",
+          "Entre na sua conta, toque em Adicionar local e preencha o nome e os campos de endereço do estabelecimento.",
           "Autorize a localização se desejar enviar sua posição atual como referência.",
-          "Nossa equipe valida as informações antes de publicar o estabelecimento no mapa.",
+          "Nossa equipe valida as informações antes de publicar o estabelecimento no mapa e avisa por e-mail quando o atendimento for concluído.",
+        ],
+      },
+      {
+        id: "nonexistent_place",
+        title: "Estabelecimento fechou ou não existe mais",
+        steps: [
+          "Toque no estabelecimento no mapa para abrir a tela de detalhes.",
+          "Use a opção Não existe mais para enviar o aviso para análise da equipe.",
+          "Você receberá um retorno por e-mail assim que o atendimento for concluído.",
         ],
       },
     ],
   };
+}
+
+// Notificação enviada ao solicitante após o atendimento ser concluído no painel.
+// Aceita assunto e mensagem personalizados quando enviados pelo popup pós-criação.
+async function sendResolutionEmail(requestItem, customContent = {}) {
+  if (!requestItem?.contact_email) {
+    return false;
+  }
+
+  const supportEmail =
+    process.env.SUPPORT_CONTACT_EMAIL?.trim() || CONTATO_SUPORTE;
+  const fallback = buildResolutionEmailContent(requestItem, { supportEmail });
+
+  const customSubject =
+    typeof customContent?.subject === "string" &&
+    customContent.subject.trim().length > 0
+      ? customContent.subject.trim()
+      : null;
+  const customText =
+    typeof customContent?.text === "string" &&
+    customContent.text.trim().length > 0
+      ? customContent.text.trim()
+      : null;
+
+  const subject = customSubject || fallback.subject;
+  const text = customText || fallback.text;
+
+  const badgeByCategory = {
+    missing_place: { badge: "Local adicionado", tone: "green" },
+    nonexistent_place: { badge: "Relato analisado", tone: "green" },
+    account_help: { badge: "Ajuda de conta", tone: "blue" },
+    general_help: { badge: "Atendimento concluído", tone: "green" },
+  };
+  const badgeMeta = badgeByCategory[requestItem.category] || {
+    badge: "Solicitação atendida",
+    tone: "green",
+  };
+
+  const highlight =
+    requestItem.category === "missing_place" && requestItem.resolved_place_id
+      ? {
+          label: "Estabelecimento no mapa",
+          name:
+            requestItem.resolved_place_name ||
+            requestItem.place_name ||
+            "Estabelecimento",
+          description:
+            "Já disponível no mapa do aplicativo para consulta e envio de cardápios.",
+          url: `${webserver.origin}/cardapio/${requestItem.resolved_place_id}`,
+          linkLabel: "Abrir no Menu Spoiler →",
+        }
+      : null;
+
+  const html = renderBrandedEmailHtml({
+    badge: badgeMeta.badge,
+    badgeTone: badgeMeta.tone,
+    title: subject,
+    text,
+    highlight,
+    supportEmail,
+  });
+
+  await email.send({
+    from: `Menu Spoiler <${CONTATO_SUPORTE}>`,
+    to: requestItem.contact_email,
+    subject,
+    text,
+    html,
+  });
+
+  return true;
 }
 
 // Escalonamento sanitizado da recuperação sem e-mail (Cláusula 1.4): evita
@@ -714,9 +1023,12 @@ const supportRequest = {
   create,
   createRecoveryEscalation,
   listForUser,
+  listOpenByPlaceId,
+  listOpenByUserId,
   listForAdmin,
   updateByAdmin,
   getSupportInfo,
+  sendResolutionEmail,
 };
 
 export default supportRequest;

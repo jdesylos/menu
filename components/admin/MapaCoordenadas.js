@@ -525,6 +525,8 @@ export default function MapaCoordenadas({
   longitude,
   referencia = null,
   currentPlaceId = null,
+  focusSeq = 0,
+  targetZoom = 17,
   onChange,
 }) {
   const containerRef = useRef(null);
@@ -534,11 +536,15 @@ export default function MapaCoordenadas({
   const popupRef = useRef(null);
   const onChangeRef = useRef(onChange);
   const currentPlaceIdRef = useRef(currentPlaceId);
+  const lastFocusSeqRef = useRef(0);
+  const lastEmittedRef = useRef(null);
+  const lastAppliedRef = useRef(null);
   const geojsonRef = useRef(toGeoJson([], currentPlaceId));
   const abortRef = useRef(null);
   const timerRef = useRef(null);
   const fallbackSwitchedRef = useRef(false);
 
+  const [mapReady, setMapReady] = useState(false);
   const [zoomWarning, setZoomWarning] = useState(false);
   const [dbCount, setDbCount] = useState(0);
   const [creditText, setCreditText] = useState(
@@ -553,17 +559,20 @@ export default function MapaCoordenadas({
     currentPlaceIdRef.current = currentPlaceId;
   }, [currentPlaceId]);
 
-  const latNum = Number(latitude);
-  const lonNum = Number(longitude);
+  const latNum = Number(String(latitude ?? "").replace(",", "."));
+  const lonNum = Number(String(longitude ?? "").replace(",", "."));
   const hasCoords = Number.isFinite(latNum) && Number.isFinite(lonNum);
+  const coordsRef = useRef({ latNum, lonNum, hasCoords });
+
+  useEffect(() => {
+    coordsRef.current = { latNum, lonNum, hasCoords };
+  }, [latNum, lonNum, hasCoords]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     let cancelled = false;
     let styleReady = false;
-    const initialCenter = hasCoords ? [lonNum, latNum] : CENTRO_PADRAO;
-    const initialZoom = hasCoords ? 17 : 12;
 
     async function fetchViewportPlaces(map) {
       const zoom = map.getZoom();
@@ -652,11 +661,17 @@ export default function MapaCoordenadas({
         );
       }
 
+      const latest = coordsRef.current;
+      const startCenter = latest.hasCoords
+        ? [latest.lonNum, latest.latNum]
+        : CENTRO_PADRAO;
+      const startZoom = latest.hasCoords ? 17 : 12;
+
       const map = new maplibregl.Map({
         container: containerRef.current,
         style,
-        center: initialCenter,
-        zoom: initialZoom,
+        center: startCenter,
+        zoom: startZoom,
         maxZoom: 19,
         attributionControl: false,
       });
@@ -671,14 +686,17 @@ export default function MapaCoordenadas({
         draggable: true,
         anchor: "center",
       })
-        .setLngLat(initialCenter)
+        .setLngLat(startCenter)
         .addTo(map);
 
       targetMarker.on("dragend", () => {
         const pos = targetMarker.getLngLat();
+        const nextLat = Number(pos.lat.toFixed(6));
+        const nextLon = Number(pos.lng.toFixed(6));
+        lastEmittedRef.current = { lat: nextLat, lon: nextLon };
         onChangeRef.current?.({
-          latitude: Number(pos.lat.toFixed(6)),
-          longitude: Number(pos.lng.toFixed(6)),
+          latitude: nextLat,
+          longitude: nextLon,
         });
       });
 
@@ -747,20 +765,26 @@ export default function MapaCoordenadas({
 
         popupRef.current?.remove();
         targetMarker.setLngLat(event.lngLat);
+        const nextLat = Number(event.lngLat.lat.toFixed(6));
+        const nextLon = Number(event.lngLat.lng.toFixed(6));
+        lastEmittedRef.current = { lat: nextLat, lon: nextLon };
         onChangeRef.current?.({
-          latitude: Number(event.lngLat.lat.toFixed(6)),
-          longitude: Number(event.lngLat.lng.toFixed(6)),
+          latitude: nextLat,
+          longitude: nextLon,
         });
       });
 
       mapRef.current = map;
       markerRef.current = targetMarker;
+      lastAppliedRef.current = { lat: startCenter[1], lon: startCenter[0] };
+      setMapReady(true);
     }
 
     initMap();
 
     return () => {
       cancelled = true;
+      setMapReady(false);
       if (timerRef.current) clearTimeout(timerRef.current);
       abortRef.current?.abort();
       popupRef.current?.remove();
@@ -771,19 +795,69 @@ export default function MapaCoordenadas({
       markerRef.current = null;
       refMarkerRef.current = null;
       popupRef.current = null;
+      lastAppliedRef.current = null;
+      lastEmittedRef.current = null;
     };
     // Inicialização única do mapa; coordenadas e referência sincronizam nos efeitos abaixo.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (!markerRef.current || !hasCoords) return;
+    if (!mapReady || !mapRef.current || !markerRef.current || !hasCoords) {
+      return;
+    }
+
     markerRef.current.setLngLat([lonNum, latNum]);
-  }, [hasCoords, latNum, lonNum]);
+
+    const emitted = lastEmittedRef.current;
+    const fromUserInteraction =
+      emitted &&
+      Math.abs(emitted.lat - latNum) < 1e-6 &&
+      Math.abs(emitted.lon - lonNum) < 1e-6;
+
+    if (fromUserInteraction) {
+      lastEmittedRef.current = null;
+      lastAppliedRef.current = { lat: latNum, lon: lonNum };
+      return;
+    }
+
+    const prev = lastAppliedRef.current;
+    const coordsChanged =
+      !prev ||
+      Math.abs(prev.lat - latNum) > 1e-6 ||
+      Math.abs(prev.lon - lonNum) > 1e-6;
+    const focusRequested = focusSeq > 0 && focusSeq !== lastFocusSeqRef.current;
+
+    if (!coordsChanged && !focusRequested) return;
+
+    lastAppliedRef.current = { lat: latNum, lon: lonNum };
+    if (focusRequested) {
+      lastFocusSeqRef.current = focusSeq;
+    }
+
+    const map = mapRef.current;
+    const currentCenter = map.getCenter();
+    const distanceDeg = Math.hypot(
+      currentCenter.lat - latNum,
+      currentCenter.lng - lonNum,
+    );
+    const nextZoom =
+      distanceDeg > 0.01 ? targetZoom : Math.max(map.getZoom(), targetZoom);
+
+    if (distanceDeg > 0.15) {
+      map.jumpTo({ center: [lonNum, latNum], zoom: nextZoom });
+    } else {
+      map.easeTo({
+        center: [lonNum, latNum],
+        zoom: nextZoom,
+        duration: 400,
+        essential: true,
+      });
+    }
+  }, [mapReady, focusSeq, hasCoords, latNum, lonNum, targetZoom]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!mapReady || !map) return;
 
     refMarkerRef.current?.remove();
     refMarkerRef.current = null;
@@ -799,11 +873,16 @@ export default function MapaCoordenadas({
         .setLngLat([rLon, rLat])
         .addTo(map);
     }
-  }, [referencia]);
+  }, [mapReady, referencia]);
 
   function centralizar() {
     if (!mapRef.current || !hasCoords) return;
-    mapRef.current.flyTo({ center: [lonNum, latNum], zoom: 17, duration: 350 });
+    mapRef.current.easeTo({
+      center: [lonNum, latNum],
+      zoom: 17,
+      duration: 350,
+      essential: true,
+    });
   }
 
   return (

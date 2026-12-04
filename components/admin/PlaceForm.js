@@ -1,5 +1,6 @@
 import dynamic from "next/dynamic";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { combineStreetAndNumber, splitStreetAndNumber } from "lib/geocode.js";
 
 const MapaCoordenadas = dynamic(
   () => import("components/admin/MapaCoordenadas.js"),
@@ -24,6 +25,7 @@ const INITIAL_EMPTY = {
   name: "",
   category: "",
   street: "",
+  number: "",
   neighborhood: "",
   locality: "",
   region: "",
@@ -32,12 +34,20 @@ const INITIAL_EMPTY = {
   longitude: "-46.633308",
 };
 
+const ADDRESS_DEBOUNCE_MS = 750;
+
+function extractCepDigits(raw) {
+  return String(raw ?? "").replace(/\D/g, "");
+}
+
 function toFormState(initialValues) {
   if (!initialValues) return { ...INITIAL_EMPTY };
+  const parsed = splitStreetAndNumber(initialValues.street ?? "");
   return {
     name: initialValues.name ?? "",
     category: initialValues.category ?? "",
-    street: initialValues.street ?? "",
+    street: parsed.street,
+    number: initialValues.number ?? parsed.number,
     neighborhood: initialValues.neighborhood ?? "",
     locality: initialValues.locality ?? "",
     region: initialValues.region ?? "",
@@ -56,6 +66,7 @@ function toFormState(initialValues) {
 export default function PlaceForm({
   initialValues = null,
   referencia = null,
+  autoGeocodeOnMount = false,
   submitLabel = "Salvar estabelecimento",
   salvando = false,
   onSubmit,
@@ -63,18 +74,272 @@ export default function PlaceForm({
 }) {
   const [form, setForm] = useState(() => toFormState(initialValues));
   const [erroLocal, setErroLocal] = useState(null);
+  const [focusSeq, setFocusSeq] = useState(0);
+  const [mapZoom, setMapZoom] = useState(17);
+  const [geocodificando, setGeocodificando] = useState(false);
+  const [geoFeedback, setGeoFeedback] = useState(null);
+
+  const formRef = useRef(form);
+  formRef.current = form;
+  const manualPinRef = useRef(false);
+  const lastCepRef = useRef(extractCepDigits(initialValues?.postcode));
+  const debounceTimerRef = useRef(null);
+  const abortGeoRef = useRef(null);
+  const geoRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    if (autoGeocodeOnMount) {
+      const cepDigits = extractCepDigits(formRef.current.postcode);
+      executarGeocode({
+        mode: cepDigits.length === 8 ? "cep" : "address",
+        snapshot: formRef.current,
+        force: true,
+      });
+    }
+
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      abortGeoRef.current?.abort();
+    };
+    // Executado apenas na montagem deste formulário (reiniciado via `key` quando muda a solicitação).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function setField(key, value) {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
+  function cancelarDebounce() {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }
+
+  async function executarGeocode({
+    mode = "address",
+    snapshot = null,
+    force = false,
+  } = {}) {
+    const target = snapshot || formRef.current;
+    if (!force && mode === "address" && manualPinRef.current) {
+      return;
+    }
+
+    const cepDigits = extractCepDigits(target.postcode);
+    const hasSearchableData =
+      cepDigits.length === 8 ||
+      target.street.trim().length > 0 ||
+      target.neighborhood.trim().length > 0 ||
+      target.locality.trim().length > 0;
+
+    if (!hasSearchableData) {
+      if (force) {
+        setGeoFeedback({
+          tone: "warn",
+          text: "Informe ao menos o CEP, a rua ou a cidade para localizar no mapa.",
+        });
+      }
+      return;
+    }
+
+    abortGeoRef.current?.abort();
+    const controller = new AbortController();
+    abortGeoRef.current = controller;
+    const requestId = ++geoRequestIdRef.current;
+
+    setGeocodificando(true);
+    setGeoFeedback(null);
+
+    try {
+      const response = await fetch("/api/v1/admin/geocode", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          postcode: target.postcode,
+          street: target.street,
+          number: target.number,
+          neighborhood: target.neighborhood,
+          locality: target.locality,
+          region: target.region,
+        }),
+        signal: controller.signal,
+      });
+
+      const data = await response.json().catch(() => null);
+      if (requestId !== geoRequestIdRef.current) return;
+
+      if (!response.ok) {
+        if (force) {
+          setGeoFeedback({
+            tone: "error",
+            text:
+              data?.message ||
+              "Não foi possível consultar este endereço agora.",
+          });
+        }
+        return;
+      }
+
+      setForm((prev) => {
+        const next = { ...prev };
+        const addr = data?.address;
+
+        if (addr) {
+          if (mode === "cep") {
+            if (addr.postcode) next.postcode = addr.postcode;
+            if (addr.street) next.street = addr.street;
+            if (addr.neighborhood) next.neighborhood = addr.neighborhood;
+            if (addr.locality) next.locality = addr.locality;
+            if (addr.region) next.region = addr.region;
+          } else {
+            if (!prev.postcode.trim() && addr.postcode) {
+              next.postcode = addr.postcode;
+            }
+            if (!prev.street.trim() && addr.street) {
+              next.street = addr.street;
+            }
+            if (!prev.neighborhood.trim() && addr.neighborhood) {
+              next.neighborhood = addr.neighborhood;
+            }
+            if (!prev.locality.trim() && addr.locality) {
+              next.locality = addr.locality;
+            }
+            if (!prev.region.trim() && addr.region) {
+              next.region = addr.region;
+            }
+          }
+        }
+
+        if (data?.coordinates) {
+          next.latitude = String(data.coordinates.latitude);
+          next.longitude = String(data.coordinates.longitude);
+        }
+
+        return next;
+      });
+
+      if (data?.coordinates) {
+        if (force) {
+          manualPinRef.current = false;
+        }
+        const nextZoom =
+          data.precision === "number"
+            ? 17
+            : data.precision === "street"
+              ? 16
+              : 15;
+        setMapZoom(nextZoom);
+        setFocusSeq((seq) => seq + 1);
+
+        if (data.precision === "number") {
+          setGeoFeedback({
+            tone: "info",
+            text: "Mapa atualizado pelo endereço e número. Arraste o pino se precisar de ajuste fino.",
+          });
+        } else if (data.precision === "street") {
+          setGeoFeedback({
+            tone: "info",
+            text:
+              mode === "cep"
+                ? "Endereço e mapa atualizados pelo CEP. Informe o número ou arraste o pino para ajuste fino."
+                : "Mapa atualizado pela rua. Informe o número ou arraste o pino para o ponto exato.",
+          });
+        } else if (data.precision === "postcode") {
+          setGeoFeedback({
+            tone: "info",
+            text: "Posição aproximada pelo CEP. Complete rua e número ou arraste o pino no mapa.",
+          });
+        } else {
+          setGeoFeedback({
+            tone: "warn",
+            text: "Localização aproximada pela região. Arraste o pino no mapa para o ponto exato.",
+          });
+        }
+      } else if (data?.address) {
+        setGeoFeedback({
+          tone: "warn",
+          text: "Endereço preenchido pelo CEP, mas não foi possível posicionar no mapa automaticamente. Ajuste o pino manualmente.",
+        });
+      } else if (force) {
+        setGeoFeedback({
+          tone: "warn",
+          text: "Endereço não localizado automaticamente. Ajuste o pino manualmente no mapa.",
+        });
+      }
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+      if (force && requestId === geoRequestIdRef.current) {
+        setGeoFeedback({
+          tone: "error",
+          text: "Falha ao consultar o endereço. Ajuste o pino manualmente no mapa.",
+        });
+      }
+    } finally {
+      if (requestId === geoRequestIdRef.current) {
+        setGeocodificando(false);
+      }
+    }
+  }
+
+  function handlePostcodeChange(value) {
+    const nextForm = { ...formRef.current, postcode: value };
+    setForm(nextForm);
+    const digits = extractCepDigits(value);
+
+    if (digits.length === 8 && digits !== lastCepRef.current) {
+      lastCepRef.current = digits;
+      manualPinRef.current = false;
+      cancelarDebounce();
+      executarGeocode({ mode: "cep", snapshot: nextForm, force: true });
+    } else if (digits.length < 8) {
+      lastCepRef.current = "";
+    }
+  }
+
+  function handleAddressFieldChange(key, value) {
+    const nextForm = { ...formRef.current, [key]: value };
+    setForm(nextForm);
+    cancelarDebounce();
+
+    if (manualPinRef.current) return;
+    const hasEnoughText =
+      nextForm.street.trim().length >= 3 ||
+      nextForm.locality.trim().length >= 3;
+    if (!hasEnoughText) return;
+
+    debounceTimerRef.current = setTimeout(() => {
+      executarGeocode({
+        mode: "address",
+        snapshot: formRef.current,
+        force: false,
+      });
+    }, ADDRESS_DEBOUNCE_MS);
+  }
+
+  function handleCoordinateInputChange(key, value) {
+    manualPinRef.current = true;
+    cancelarDebounce();
+    setField(key, value);
+  }
+
   function aplicarReferencia() {
     if (!referencia) return;
+    manualPinRef.current = true;
+    cancelarDebounce();
     setForm((prev) => ({
       ...prev,
       latitude: String(referencia.latitude),
       longitude: String(referencia.longitude),
     }));
+    setMapZoom(17);
+    setFocusSeq((seq) => seq + 1);
+    setGeoFeedback({
+      tone: "info",
+      text: "Coordenada GPS capturada aplicada ao pino azul.",
+    });
   }
 
   async function handleSubmit(event) {
@@ -88,10 +353,12 @@ export default function PlaceForm({
       return;
     }
 
+    const fullStreet = combineStreetAndNumber(form.street, form.number);
+
     await onSubmit({
       name: form.name,
       category: form.category || null,
-      street: form.street || null,
+      street: fullStreet ? fullStreet.slice(0, 200) : null,
       neighborhood: form.neighborhood || null,
       locality: form.locality || null,
       region: form.region || null,
@@ -150,25 +417,48 @@ export default function PlaceForm({
                 id="place-postcode"
                 type="text"
                 maxLength={200}
+                placeholder="00000-000"
                 className="adm-input"
                 value={form.postcode}
-                onChange={(event) => setField("postcode", event.target.value)}
+                onChange={(event) => handlePostcodeChange(event.target.value)}
               />
             </div>
           </div>
 
-          <div className="adm-field">
-            <label htmlFor="place-street" className="adm-field-label">
-              Rua e número
-            </label>
-            <input
-              id="place-street"
-              type="text"
-              maxLength={200}
-              className="adm-input"
-              value={form.street}
-              onChange={(event) => setField("street", event.target.value)}
-            />
+          <div className="adm-street-row">
+            <div className="adm-field">
+              <label htmlFor="place-street" className="adm-field-label">
+                Rua / Logradouro
+              </label>
+              <input
+                id="place-street"
+                type="text"
+                maxLength={160}
+                placeholder="ex.: Avenida Paulista"
+                className="adm-input"
+                value={form.street}
+                onChange={(event) =>
+                  handleAddressFieldChange("street", event.target.value)
+                }
+              />
+            </div>
+
+            <div className="adm-field">
+              <label htmlFor="place-number" className="adm-field-label">
+                Número
+              </label>
+              <input
+                id="place-number"
+                type="text"
+                maxLength={32}
+                placeholder="ex.: 1500"
+                className="adm-input"
+                value={form.number}
+                onChange={(event) =>
+                  handleAddressFieldChange("number", event.target.value)
+                }
+              />
+            </div>
           </div>
 
           <div className="adm-form-grid">
@@ -183,7 +473,7 @@ export default function PlaceForm({
                 className="adm-input"
                 value={form.neighborhood}
                 onChange={(event) =>
-                  setField("neighborhood", event.target.value)
+                  handleAddressFieldChange("neighborhood", event.target.value)
                 }
               />
             </div>
@@ -198,7 +488,9 @@ export default function PlaceForm({
                 maxLength={200}
                 className="adm-input"
                 value={form.locality}
-                onChange={(event) => setField("locality", event.target.value)}
+                onChange={(event) =>
+                  handleAddressFieldChange("locality", event.target.value)
+                }
               />
             </div>
 
@@ -212,10 +504,44 @@ export default function PlaceForm({
                 maxLength={200}
                 className="adm-input"
                 value={form.region}
-                onChange={(event) => setField("region", event.target.value)}
+                onChange={(event) =>
+                  handleAddressFieldChange("region", event.target.value)
+                }
               />
             </div>
           </div>
+
+          <div className="adm-row-between" style={{ marginBottom: 10 }}>
+            <span className="adm-muted">
+              {geocodificando
+                ? "Atualizando posição no mapa pelo endereço…"
+                : "O mapa acompanha automaticamente o CEP, rua e número digitados."}
+            </span>
+            <button
+              type="button"
+              disabled={geocodificando}
+              onClick={() => {
+                cancelarDebounce();
+                executarGeocode({
+                  mode: "address",
+                  snapshot: formRef.current,
+                  force: true,
+                });
+              }}
+              className="adm-btn adm-btn-secondary adm-btn-xs"
+            >
+              {geocodificando ? "Localizando…" : "Atualizar pino pelo endereço"}
+            </button>
+          </div>
+
+          {geoFeedback ? (
+            <div
+              className={`adm-alert adm-alert-${geoFeedback.tone}`}
+              role="status"
+            >
+              {geoFeedback.text}
+            </div>
+          ) : null}
 
           <div className="adm-form-grid">
             <div className="adm-field">
@@ -228,7 +554,9 @@ export default function PlaceForm({
                 required
                 className="adm-input adm-mono"
                 value={form.latitude}
-                onChange={(event) => setField("latitude", event.target.value)}
+                onChange={(event) =>
+                  handleCoordinateInputChange("latitude", event.target.value)
+                }
               />
             </div>
 
@@ -242,7 +570,9 @@ export default function PlaceForm({
                 required
                 className="adm-input adm-mono"
                 value={form.longitude}
-                onChange={(event) => setField("longitude", event.target.value)}
+                onChange={(event) =>
+                  handleCoordinateInputChange("longitude", event.target.value)
+                }
               />
             </div>
           </div>
@@ -268,7 +598,11 @@ export default function PlaceForm({
             longitude={form.longitude}
             referencia={referencia}
             currentPlaceId={initialValues?.id || null}
+            focusSeq={focusSeq}
+            targetZoom={mapZoom}
             onChange={({ latitude, longitude }) => {
+              manualPinRef.current = true;
+              cancelarDebounce();
               setField("latitude", String(latitude));
               setField("longitude", String(longitude));
             }}
@@ -276,18 +610,23 @@ export default function PlaceForm({
 
           {referencia ? (
             <div className="adm-alert adm-alert-warn" style={{ marginTop: 12 }}>
-              <p style={{ margin: "0 0 8px", fontSize: "0.875rem" }}>
-                Coordenada de referência enviada (pino âmbar):{" "}
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                Localização GPS capturada do aparelho (pino âmbar)
+              </div>
+              <p style={{ margin: "0 0 8px", fontSize: "0.8125rem" }}>
+                Pode divergir do endereço real se o usuário não estava no local
+                ao enviar:{" "}
                 <span className="adm-mono">
-                  {referencia.latitude}, {referencia.longitude}
+                  {Number(referencia.latitude).toFixed(5)},{" "}
+                  {Number(referencia.longitude).toFixed(5)}
                 </span>
               </p>
               <button
                 type="button"
                 onClick={aplicarReferencia}
-                className="adm-btn adm-btn-secondary adm-btn-sm"
+                className="adm-btn adm-btn-secondary adm-btn-xs"
               >
-                Usar esta coordenada
+                Usar coordenada GPS
               </button>
             </div>
           ) : null}

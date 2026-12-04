@@ -30,10 +30,12 @@ describe("Support info & public/user requests (Cláusula 1.2)", () => {
     expect(body.contact.email).toBe("contato@menuspoiler.com.br");
     expect(body.categories.map((c) => c.id)).toEqual([
       "missing_place",
+      "nonexistent_place",
       "account_help",
       "general_help",
     ]);
-    expect(body.guidance.length).toBeGreaterThanOrEqual(2);
+    expect(body.categories[0].title).toBe("Adicionar local");
+    expect(body.guidance.length).toBeGreaterThanOrEqual(3);
   });
 
   test("Requires login for missing_place (auto-collecting user) while allowing anonymous help with email", async () => {
@@ -102,12 +104,58 @@ describe("Support info & public/user requests (Cláusula 1.2)", () => {
     expect(anonAccountHelp.status).toBe(201);
     expect(anonAccountHelp.body.request.category).toBe("account_help");
 
-    // Ajuda anônima sem e-mail de contato falha com 400.
+    // Ajuda anônima sem e-mail ou sem assunto falha com 400.
     const anonWithoutEmail = await submitRequest({
       category: "general_help",
+      subject: "Dúvida",
       message: "Dúvida sem contato",
     });
     expect(anonWithoutEmail.status).toBe(400);
+
+    const helpWithoutSubject = await submitRequest(
+      {
+        category: "general_help",
+        message: "Dúvida sem assunto",
+      },
+      reporterSess,
+    );
+    expect(helpWithoutSubject.status).toBe(400);
+
+    // Envio estruturado de Adicionar local preserva os detalhes no metadata.
+    const structuredPlace = await submitRequest(
+      {
+        category: "missing_place",
+        place_name: "Bistrô Estruturado",
+        place_category: "restaurant",
+        street: "Rua Augusta",
+        number: "900",
+        neighborhood: "Consolação",
+        locality: "São Paulo",
+        region: "SP",
+        postcode: "01304-001",
+      },
+      reporterSess,
+    );
+    expect(structuredPlace.status).toBe(201);
+
+    const structuredRow = await database.query({
+      text: "SELECT approximate_address, metadata FROM support_requests WHERE id = $1;",
+      values: [structuredPlace.body.request.id],
+    });
+    expect(structuredRow.rows[0].approximate_address).toBe(
+      "Rua Augusta, 900 - Consolação - São Paulo/SP - 01304-001",
+    );
+    expect(structuredRow.rows[0].metadata).toEqual({
+      place_details: {
+        category: "restaurant",
+        street: "Rua Augusta",
+        number: "900",
+        neighborhood: "Consolação",
+        locality: "São Paulo",
+        region: "SP",
+        postcode: "01304-001",
+      },
+    });
 
     // Anônimo não pode listar solicitações.
     const listAnon = await fetch(`${webserver.origin}/api/v1/support/requests`);

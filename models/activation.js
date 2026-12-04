@@ -5,6 +5,7 @@ import email from "infra/email.js";
 import database from "infra/database.js";
 import webserver from "infra/webserver.js";
 import { NotFoundError, ForbiddenError } from "infra/errors.js";
+import { renderBrandedEmailHtml } from "lib/emailLayout.js";
 
 // Um dia, e não quinze minutos: não há reenvio do link, e quem abria o email
 // mais tarde ficava com uma conta que nunca entra. O prazo maior não abre
@@ -202,20 +203,37 @@ async function activateUserByUserId(userId) {
 // frase que quisesse — "acesse tal site", no primeiro lugar do email,
 // assinado pelo nosso domínio.
 async function sendEmailToUser(user, activationToken) {
+  const activationUrl = `${webserver.origin}/cadastro/ativar/${activationToken.id}`;
+  const subject = "Ative seu cadastro no Menu Spoiler!";
+
   await email.send({
     from: "Menu Spoiler <contato@menuspoiler.com.br>",
     to: user.email,
-    subject: "Ative seu cadastro no Menu Spoiler!",
+    subject,
     text: `Olá! Abra o link abaixo no celular em que o Menu Spoiler está instalado
 para ativar seu cadastro. Ele vale por 24 horas.
 
-${webserver.origin}/cadastro/ativar/${activationToken.id}
+${activationUrl}
 
 Se não foi você quem se cadastrou, ignore este email: sem o link, a conta não
 é ativada.
 
 Atenciosamente,
 Equipe Menu Spoiler`,
+    html: renderBrandedEmailHtml({
+      badge: "Ativação de cadastro",
+      badgeTone: "blue",
+      title: subject,
+      paragraphs: [
+        "Olá! Toque no botão abaixo no celular em que o Menu Spoiler está instalado para ativar seu cadastro. O link vale por 24 horas.",
+        "Se não foi você quem se cadastrou, ignore este e-mail: sem a confirmação pelo link, a conta não é ativada.",
+        "Atenciosamente,\nEquipe Menu Spoiler",
+      ],
+      cta: {
+        label: "Ativar meu cadastro",
+        url: activationUrl,
+      },
+    }),
   });
 }
 
@@ -223,11 +241,8 @@ Equipe Menu Spoiler`,
 // responde a essa pessoa o mesmo que a um email novo — ver
 // `pages/api/v1/users` —, e quem fica sabendo é o dono do email.
 async function sendDuplicateAccountNoticeToUser(existingUser) {
-  await email.send({
-    from: "Menu Spoiler <contato@menuspoiler.com.br>",
-    to: existingUser.email,
-    subject: "Tentativa de cadastro com seu email no Menu Spoiler",
-    text: `Olá! Alguém tentou criar uma conta nova no Menu Spoiler com este endereço de email.
+  const subject = "Tentativa de cadastro com seu email no Menu Spoiler";
+  const text = `Olá! Alguém tentou criar uma conta nova no Menu Spoiler com este endereço de email.
 
 Se foi você, a sua conta já existe: é só entrar pelo aplicativo. Se esqueceu a
 senha, use "Esqueci a senha" na tela de entrar.
@@ -236,7 +251,24 @@ Se não foi você, nada muda na sua conta. Se quiser, troque a senha por
 precaução.
 
 Atenciosamente,
-Equipe Menu Spoiler`,
+Equipe Menu Spoiler`;
+
+  await email.send({
+    from: "Menu Spoiler <contato@menuspoiler.com.br>",
+    to: existingUser.email,
+    subject,
+    text,
+    html: renderBrandedEmailHtml({
+      badge: "Aviso de conta",
+      badgeTone: "amber",
+      title: subject,
+      paragraphs: [
+        "Olá! Alguém tentou criar uma conta nova no Menu Spoiler usando este endereço de e-mail.",
+        'Se foi você, sua conta já existe: é só entrar normalmente pelo aplicativo. Caso tenha esquecido a senha, use a opção "Esqueci a senha" na tela inicial.',
+        "Se não foi você, nada muda na sua conta. Por precaução, você pode trocar sua senha quando desejar.",
+        "Atenciosamente,\nEquipe Menu Spoiler",
+      ],
+    }),
   });
 }
 

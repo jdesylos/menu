@@ -90,6 +90,22 @@ async function getLastEmail() {
   return lastEmailItem;
 }
 
+async function getEmails() {
+  const emailListResponse = await fetch(`${emailHttpUrl}/messages`);
+  const emailListBody = await emailListResponse.json();
+  const detailed = [];
+
+  for (const item of emailListBody) {
+    const emailTextResponse = await fetch(
+      `${emailHttpUrl}/messages/${item.id}.plain`,
+    );
+    const emailTextBody = await emailTextResponse.text();
+    detailed.push({ ...item, text: emailTextBody });
+  }
+
+  return detailed;
+}
+
 function extractUUID(text) {
   const match = text.match(/[0-9a-fA-F-]{36}/);
   return match ? match[0] : null;
@@ -141,6 +157,7 @@ const orchestrator = {
   createSession,
   deleteAllEmails,
   getLastEmail,
+  getEmails,
   extractUUID,
   activateUser,
   addFeaturesToUser,

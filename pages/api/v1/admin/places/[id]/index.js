@@ -79,6 +79,7 @@ async function patchHandler(request, response) {
       ip,
       metadata: {
         place_id: hidden.id,
+        name: hidden.name,
         reason: hidden.hidden_reason,
         duplicate_of: hidden.duplicate_of,
       },
@@ -93,7 +94,7 @@ async function patchHandler(request, response) {
       action: "admin.place.restored",
       actorUserId: actor.id,
       ip,
-      metadata: { place_id: restored.id },
+      metadata: { place_id: restored.id, name: restored.name },
     });
     response.setHeader("Cache-Control", "no-store");
     return response.status(200).json(restored);
@@ -113,6 +114,7 @@ async function patchHandler(request, response) {
     ip,
     metadata: {
       place_id: updated.id,
+      name: updated.name,
       changed_fields: Object.keys(body),
     },
   });

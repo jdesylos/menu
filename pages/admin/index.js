@@ -3,15 +3,15 @@ import AccountCockpitPanel from "components/admin/AccountCockpitPanel.js";
 import AdminLayout from "components/admin/AdminLayout.js";
 import PanelCard, { HistoryIcon } from "components/admin/PanelCard.js";
 import PlacesCockpitPanel from "components/admin/PlacesCockpitPanel.js";
-import SuggestionsCockpitPanel from "components/admin/SuggestionsCockpitPanel.js";
 import SupportCockpitPanel from "components/admin/SupportCockpitPanel.js";
 import UsersCockpitPanel from "components/admin/UsersCockpitPanel.js";
 import database from "infra/database.js";
 import { formatShortDate, hasFeature } from "lib/adminApi.js";
 import { requireAdmin } from "lib/adminAuth.js";
+import { formatAuditEntry } from "lib/auditLabels.js";
+import auditLog from "models/auditLog.js";
 import authorization from "models/authorization.js";
 import place from "models/place.js";
-import placeSuggestion from "models/placeSuggestion.js";
 import supportRequest from "models/supportRequest.js";
 import user from "models/user.js";
 
@@ -44,9 +44,8 @@ export async function getServerSideProps(context) {
 
       const [
         summaryRes,
-        auditRes,
+        recentAuditRows,
         initialPlaces,
-        initialSuggestions,
         initialSupportRaw,
         initialUsers,
       ] = await Promise.all([
@@ -54,23 +53,12 @@ export async function getServerSideProps(context) {
           SELECT
             (SELECT count(DISTINCT place_id)::int FROM menus) AS places_with_menus,
             (SELECT count(*)::int FROM places WHERE hidden_at IS NOT NULL) AS hidden_places,
-            (SELECT count(*)::int FROM place_suggestions WHERE status = 'pending') AS pending_suggestions,
             (SELECT count(*)::int FROM support_requests WHERE status IN ('open', 'in_progress')) AS open_support_requests,
             (SELECT count(*)::int FROM users WHERE deleted_at IS NULL) AS active_users,
             (SELECT count(*)::int FROM users WHERE deleted_at IS NULL AND 'read:activation_token' = ANY(features)) AS pending_users,
             (SELECT count(*)::int FROM users WHERE deleted_at IS NULL AND 'admin' = ANY(features)) AS admin_users
         ;`),
-        database.query(`
-          SELECT
-            a.id,
-            a.action,
-            a.created_at,
-            u.username AS actor_username
-          FROM audit_logs a
-          LEFT JOIN users u ON u.id = a.actor_user_id
-          ORDER BY a.created_at DESC
-          LIMIT 6
-        ;`),
+        auditLog.findRecentForAdmin(adminUser, { limit: 8 }),
         canManagePlace
           ? place.searchForAdmin({
               q,
@@ -80,13 +68,10 @@ export async function getServerSideProps(context) {
               limit: 12,
             })
           : null,
-        canManagePlace
-          ? placeSuggestion.findAll(adminUser, { status: "pending" })
-          : [],
         canManageSupport
           ? supportRequest.listForAdmin({
               category: "all",
-              status: "all",
+              status: "pending",
               page: 1,
               limit: 12,
             })
@@ -116,10 +101,9 @@ export async function getServerSideProps(context) {
 
       return {
         resumo: serialize(summaryRes.rows[0]),
-        recentAudit: serialize(auditRes.rows),
+        recentAudit: serialize(recentAuditRows),
         initialPlaceQuery: { q, visibility, has_menu: hasMenu },
         initialPlaces: serialize(initialPlaces),
-        initialSuggestions: serialize(initialSuggestions),
         initialSupportRequests: serialize(initialSupportRequests),
         initialUserQuery: { users_q: usersQ, users_filter: usersFilter },
         initialUsers: serialize(initialUsers),
@@ -141,7 +125,6 @@ export default function AdminCockpit({
   recentAudit,
   initialPlaceQuery,
   initialPlaces,
-  initialSuggestions,
   initialSupportRequests,
   initialUserQuery,
   initialUsers,
@@ -153,9 +136,6 @@ export default function AdminCockpit({
     visibility: initialPlaceQuery?.visibility || "all",
     hasMenu: initialPlaceQuery?.has_menu || "all",
   });
-  const [pendingSuggestionsCount, setPendingSuggestionsCount] = useState(
-    resumo?.pending_suggestions ?? 0,
-  );
   const [openSupportCount, setOpenSupportCount] = useState(
     resumo?.open_support_requests ?? 0,
   );
@@ -173,7 +153,9 @@ export default function AdminCockpit({
       requestId: item.id,
       name: item.place_name || "",
       approximateAddress: item.approximate_address || "",
+      placeDetails: item.metadata?.place_details || null,
       message: item.message || "",
+      contactEmail: item.contact_email || null,
       latitude: item.latitude ?? null,
       longitude: item.longitude ?? null,
     }));
@@ -227,21 +209,6 @@ export default function AdminCockpit({
           </div>
           <span className="adm-kpi-sub">
             {isMenuFilterActive ? "Ativo ✓" : "Filtrar →"}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className="adm-kpi-item is-amber"
-          disabled={!canManagePlace}
-          onClick={() => jumpTo("sugestoes")}
-        >
-          <div>
-            <span className="adm-kpi-label">Sugestões</span>
-            <span className="adm-kpi-value">{pendingSuggestionsCount}</span>
-          </div>
-          <span className="adm-kpi-sub">
-            {pendingSuggestionsCount > 0 ? "Revisar →" : "Fila →"}
           </span>
         </button>
 
@@ -315,25 +282,38 @@ export default function AdminCockpit({
               </p>
             ) : (
               <ul className="adm-list adm-list-compact">
-                {recentAudit.map((log) => (
-                  <li key={log.id} className="adm-list-row">
-                    <span
-                      aria-hidden="true"
-                      className={`adm-rail ${log.action?.startsWith("admin.") ? "is-blue" : ""}`}
-                    />
-                    <div className="adm-row-main">
-                      <div className="adm-row-title adm-mono">{log.action}</div>
-                      <div className="adm-row-sub">
-                        {log.actor_username || "sistema"}
+                {recentAudit.map((log) => {
+                  const entry = formatAuditEntry(log);
+                  return (
+                    <li
+                      key={log.id}
+                      className="adm-list-row"
+                      title={entry.rawAction}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`adm-rail ${entry.rail}`}
+                      />
+                      <div className="adm-row-main">
+                        <div className="adm-row-title">
+                          <span className={`adm-pill ${entry.pill}`}>
+                            {entry.badge}
+                          </span>
+                          <span>{entry.title}</span>
+                        </div>
+                        <div className="adm-audit-sub">
+                          {entry.summary ? `${entry.summary} • ` : ""}
+                          por {entry.actor}
+                        </div>
                       </div>
-                    </div>
-                    <div className="adm-row-right">
-                      <span className="adm-muted adm-tnum">
-                        {formatShortDate(log.created_at)}
-                      </span>
-                    </div>
-                  </li>
-                ))}
+                      <div className="adm-row-right">
+                        <span className="adm-muted adm-tnum">
+                          {formatShortDate(log.created_at)}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </PanelCard>
@@ -341,20 +321,14 @@ export default function AdminCockpit({
 
         <div className="adm-col-stack adm-col-center">
           {canManagePlace ? (
-            <>
-              <PlacesCockpitPanel
-                initialQuery={initialPlaceQuery}
-                initialPlaces={initialPlaces}
-                filterCommand={filterCommand}
-                onFilterStateChange={setActivePlaceFilter}
-                prefillCommand={placePrefillCommand}
-                onSupportLinked={() => setSupportRefreshSeq((prev) => prev + 1)}
-              />
-              <SuggestionsCockpitPanel
-                initialSuggestions={initialSuggestions}
-                onPendingCountChange={setPendingSuggestionsCount}
-              />
-            </>
+            <PlacesCockpitPanel
+              initialQuery={initialPlaceQuery}
+              initialPlaces={initialPlaces}
+              filterCommand={filterCommand}
+              onFilterStateChange={setActivePlaceFilter}
+              prefillCommand={placePrefillCommand}
+              onSupportLinked={() => setSupportRefreshSeq((prev) => prev + 1)}
+            />
           ) : null}
           {canManageSupport ? (
             <SupportCockpitPanel

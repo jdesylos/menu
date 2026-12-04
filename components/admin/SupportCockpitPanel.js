@@ -1,14 +1,17 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import ConfirmModal from "components/admin/ConfirmModal.js";
 import PanelCard, {
   PaginationBar,
   SearchIcon,
   SupportIcon,
 } from "components/admin/PanelCard.js";
 import { apiFetch, formatDateTime, formatShortDate } from "lib/adminApi.js";
+import { buildResolutionNoteSuggestion } from "lib/supportEmailTemplate.js";
 
 const CATEGORY_META = {
-  missing_place: { label: "Local faltante", pill: "adm-pill-blue" },
+  missing_place: { label: "Adicionar local", pill: "adm-pill-blue" },
+  nonexistent_place: { label: "Local inexistente", pill: "adm-pill-red" },
   account_help: { label: "Ajuda de conta", pill: "adm-pill-amber" },
   general_help: { label: "Ajuda geral", pill: "adm-pill-neutral" },
 };
@@ -35,6 +38,9 @@ const RECOVERY_REASON_LABELS = {
 };
 
 function getTitle(item) {
+  if (item.category === "nonexistent_place") {
+    return item.reported_place_name || item.place_name || "(local sem nome)";
+  }
   if (item.category === "missing_place") {
     return item.place_name || "(local sem nome)";
   }
@@ -42,6 +48,13 @@ function getTitle(item) {
 }
 
 function getPreview(item) {
+  if (item.category === "nonexistent_place") {
+    return (
+      item.message ||
+      item.approximate_address ||
+      "Relato de estabelecimento inexistente"
+    );
+  }
   if (item.category === "missing_place") {
     return item.approximate_address || item.message || "Sem endereço informado";
   }
@@ -57,7 +70,7 @@ export default function SupportCockpitPanel({
 }) {
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("all");
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState("pending");
   const [resultado, setResultado] = useState(initialRequests);
   const [buscando, setBuscando] = useState(false);
   const [erro, setErro] = useState(null);
@@ -67,7 +80,10 @@ export default function SupportCockpitPanel({
   const [editStatus, setEditStatus] = useState("open");
   const [editNote, setEditNote] = useState("");
   const [editPlaceId, setEditPlaceId] = useState("");
+  const [notifyUser, setNotifyUser] = useState(false);
   const [salvandoId, setSalvandoId] = useState(null);
+  const [confirmOcultarItem, setConfirmOcultarItem] = useState(null);
+  const [ocultando, setOcultando] = useState(false);
 
   const lastRefreshRef = useRef(0);
   const queryRef = useRef({ q, category, status });
@@ -82,17 +98,35 @@ export default function SupportCockpitPanel({
     setErro(null);
     setBuscando(true);
     try {
-      const params = new URLSearchParams({
-        page: String(nextPage),
-        limit: "12",
-        category: nextCategory,
-        status: nextStatus,
-      });
-      if (nextQ.trim()) params.set("q", nextQ.trim());
+      const fetchPage = async (targetPage) => {
+        const params = new URLSearchParams({
+          page: String(targetPage),
+          limit: "12",
+          category: nextCategory,
+          status: nextStatus,
+        });
+        if (nextQ.trim()) params.set("q", nextQ.trim());
 
-      const data = await apiFetch(
-        `/api/v1/admin/support-requests?${params.toString()}`,
-      );
+        return await apiFetch(
+          `/api/v1/admin/support-requests?${params.toString()}`,
+        );
+      };
+
+      let data = await fetchPage(nextPage);
+      // Ao concluir o último item de uma página posterior, recua para a página válida.
+      if (
+        Array.isArray(data?.items) &&
+        data.items.length === 0 &&
+        data.total > 0 &&
+        nextPage > 1
+      ) {
+        const fallbackPage = Math.max(
+          1,
+          Math.min(nextPage - 1, Math.ceil(data.total / (data.limit || 12))),
+        );
+        data = await fetchPage(fallbackPage);
+      }
+
       setResultado(data);
       const activeOpen =
         (data.counts?.open || 0) + (data.counts?.in_progress || 0);
@@ -121,8 +155,59 @@ export default function SupportCockpitPanel({
     setEditStatus(item.status || "open");
     setEditNote(item.resolution_note || "");
     setEditPlaceId(item.resolved_place_id || "");
+    setNotifyUser(Boolean(item.contact_email));
     setSucesso(null);
     setErro(null);
+  }
+
+  function handleStatusChange(item, nextStatus) {
+    setEditStatus(nextStatus);
+    if (nextStatus === "resolved" && !editNote.trim()) {
+      setEditNote(buildResolutionNoteSuggestion(item));
+    }
+  }
+
+  async function concluirEEnviarDireto(item) {
+    setErro(null);
+    setSucesso(null);
+    setSalvandoId(item.id);
+    try {
+      const note =
+        (expandedId === item.id ? editNote.trim() : "") ||
+        item.resolution_note ||
+        buildResolutionNoteSuggestion(item);
+      const shouldNotify =
+        expandedId === item.id ? notifyUser : Boolean(item.contact_email);
+
+      const saved = await apiFetch(
+        `/api/v1/admin/support-requests/${encodeURIComponent(item.id)}`,
+        {
+          method: "PATCH",
+          body: {
+            status: "resolved",
+            resolution_note: note,
+            notify_user: Boolean(item.contact_email) && shouldNotify,
+          },
+        },
+      );
+      setExpandedId(null);
+      await buscar({ nextPage: resultado?.page || 1 });
+      if (saved?.email_notified) {
+        setSucesso(
+          `Solicitação concluída e e-mail enviado para ${item.contact_email}.`,
+        );
+      } else if (saved?.email_error) {
+        setSucesso(
+          "Solicitação concluída na auditoria, mas houve falha ao enviar o e-mail.",
+        );
+      } else {
+        setSucesso("Solicitação concluída e registrada na auditoria.");
+      }
+    } catch (error) {
+      setErro(error.message);
+    } finally {
+      setSalvandoId(null);
+    }
   }
 
   async function salvarAtendimento(event, item) {
@@ -134,12 +219,13 @@ export default function SupportCockpitPanel({
       const payload = {
         status: editStatus,
         resolution_note: editNote.trim() || null,
+        notify_user: Boolean(item.contact_email) && notifyUser,
       };
       if (item.category === "missing_place") {
         payload.resolved_place_id = editPlaceId.trim() || null;
       }
 
-      await apiFetch(
+      const saved = await apiFetch(
         `/api/v1/admin/support-requests/${encodeURIComponent(item.id)}`,
         {
           method: "PATCH",
@@ -148,11 +234,68 @@ export default function SupportCockpitPanel({
       );
       setExpandedId(null);
       await buscar({ nextPage: resultado?.page || 1 });
-      setSucesso("Atendimento atualizado e registrado na auditoria.");
+      if (saved?.email_notified) {
+        setSucesso(
+          `Atendimento salvo e e-mail de retorno enviado para ${item.contact_email}.`,
+        );
+      } else if (saved?.email_error) {
+        setSucesso(
+          "Atendimento salvo na auditoria, mas houve falha ao enviar o e-mail automático.",
+        );
+      } else {
+        setSucesso("Atendimento atualizado e registrado na auditoria.");
+      }
     } catch (error) {
       setErro(error.message);
     } finally {
       setSalvandoId(null);
+    }
+  }
+
+  async function confirmarOcultacaoEResolver() {
+    if (!confirmOcultarItem?.place_id) return;
+    const item = confirmOcultarItem;
+    setErro(null);
+    setSucesso(null);
+    setOcultando(true);
+    try {
+      await apiFetch(
+        `/api/v1/admin/places/${encodeURIComponent(item.place_id)}`,
+        {
+          method: "PATCH",
+          body: { action: "hide", reason: "reported_closed" },
+        },
+      );
+
+      const saved = await apiFetch(
+        `/api/v1/admin/support-requests/${encodeURIComponent(item.id)}`,
+        {
+          method: "PATCH",
+          body: {
+            status: "resolved",
+            resolution_note:
+              editNote.trim() || buildResolutionNoteSuggestion(item),
+            notify_user: Boolean(item.contact_email) && notifyUser,
+          },
+        },
+      );
+      setConfirmOcultarItem(null);
+      setExpandedId(null);
+      await buscar({ nextPage: resultado?.page || 1 });
+      if (saved?.email_notified) {
+        setSucesso(
+          `Local ocultado do mapa, solicitação resolvida e e-mail enviado para ${item.contact_email}.`,
+        );
+      } else {
+        setSucesso(
+          "Local ocultado do mapa e solicitação marcada como resolvida.",
+        );
+      }
+    } catch (error) {
+      setErro(error.message);
+      setConfirmOcultarItem(null);
+    } finally {
+      setOcultando(false);
     }
   }
 
@@ -240,7 +383,8 @@ export default function SupportCockpitPanel({
           }}
         >
           <option value="all">Todas categorias</option>
-          <option value="missing_place">Local faltante</option>
+          <option value="missing_place">Adicionar local</option>
+          <option value="nonexistent_place">Local inexistente</option>
           <option value="account_help">Ajuda de conta</option>
           <option value="general_help">Ajuda geral</option>
         </select>
@@ -256,11 +400,12 @@ export default function SupportCockpitPanel({
             buscar({ nextPage: 1, nextStatus: next });
           }}
         >
-          <option value="all">Todas situações</option>
+          <option value="pending">Pendentes (fila ativa)</option>
           <option value="open">Em aberto</option>
           <option value="in_progress">Em análise</option>
           <option value="resolved">Resolvidas</option>
           <option value="archived">Arquivadas</option>
+          <option value="all">Todas situações</option>
         </select>
 
         <button
@@ -335,8 +480,33 @@ export default function SupportCockpitPanel({
                         onClick={() => onCreatePlaceFromSupport?.(item)}
                         className="adm-btn adm-btn-primary adm-btn-xs"
                       >
-                        Cadastrar local
+                        Adicionar local
                       </button>
+                    ) : null}
+                    {item.category === "nonexistent_place" &&
+                    item.place_id &&
+                    canManagePlace ? (
+                      <>
+                        {item.reported_place_hidden_at &&
+                        item.status !== "resolved" ? (
+                          <button
+                            type="button"
+                            disabled={salvandoId === item.id}
+                            onClick={() => concluirEEnviarDireto(item)}
+                            className="adm-btn adm-btn-primary adm-btn-xs"
+                          >
+                            {item.contact_email
+                              ? "Concluir e avisar"
+                              : "Concluir"}
+                          </button>
+                        ) : null}
+                        <Link
+                          href={`/admin/estabelecimentos/${item.place_id}`}
+                          className="adm-btn adm-btn-secondary adm-btn-xs"
+                        >
+                          Abrir local
+                        </Link>
+                      </>
                     ) : null}
                     <button
                       type="button"
@@ -386,28 +556,118 @@ export default function SupportCockpitPanel({
                       ) : null}
 
                       {item.category === "missing_place" ? (
-                        <div>
-                          <strong>Endereço aproximado:</strong>{" "}
-                          {item.approximate_address || "—"}
-                          {item.latitude !== null &&
-                          item.latitude !== undefined ? (
-                            <>
-                              {" "}
-                              •{" "}
-                              <span className="adm-mono adm-tnum">
-                                GPS: {Number(item.latitude).toFixed(5)},{" "}
-                                {Number(item.longitude).toFixed(5)}
-                              </span>
-                            </>
-                          ) : (
-                            " • Sem localização enviada"
-                          )}
+                        <div className="adm-support-location-grid">
+                          <div className="adm-support-location-box">
+                            <span className="adm-support-location-label">
+                              Endereço informado pelo usuário
+                            </span>
+                            <span>
+                              {item.approximate_address || "Não informado"}
+                            </span>
+                            {item.metadata?.place_details ? (
+                              <div
+                                className="adm-muted"
+                                style={{ marginTop: 4 }}
+                              >
+                                {[
+                                  item.metadata.place_details.category
+                                    ? `Categoria: ${item.metadata.place_details.category}`
+                                    : null,
+                                  item.metadata.place_details.street
+                                    ? `Rua: ${item.metadata.place_details.street}${
+                                        item.metadata.place_details.number
+                                          ? `, ${item.metadata.place_details.number}`
+                                          : ""
+                                      }`
+                                    : null,
+                                  item.metadata.place_details.neighborhood
+                                    ? `Bairro: ${item.metadata.place_details.neighborhood}`
+                                    : null,
+                                  item.metadata.place_details.locality ||
+                                  item.metadata.place_details.region
+                                    ? `Cidade/UF: ${[
+                                        item.metadata.place_details.locality,
+                                        item.metadata.place_details.region,
+                                      ]
+                                        .filter(Boolean)
+                                        .join("/")}`
+                                    : null,
+                                  item.metadata.place_details.postcode
+                                    ? `CEP: ${item.metadata.place_details.postcode}`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" • ")}
+                              </div>
+                            ) : null}
+                          </div>
+                          <div className="adm-support-location-box is-gps">
+                            <span className="adm-support-location-label">
+                              Localização GPS capturada
+                            </span>
+                            {item.latitude !== null &&
+                            item.latitude !== undefined ? (
+                              <>
+                                <span className="adm-mono adm-tnum">
+                                  {Number(item.latitude).toFixed(5)},{" "}
+                                  {Number(item.longitude).toFixed(5)}
+                                </span>
+                                <div className="adm-muted">
+                                  Referência do aparelho no envio (pode divergir
+                                  do endereço real).
+                                </div>
+                              </>
+                            ) : (
+                              <span>Não enviada pelo aparelho</span>
+                            )}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {item.category === "nonexistent_place" &&
+                      item.place_id ? (
+                        <div className="adm-support-location-grid">
+                          <div className="adm-support-location-box">
+                            <span className="adm-support-location-label">
+                              Estabelecimento relatado
+                            </span>
+                            <div className="adm-row">
+                              <Link
+                                href={`/admin/estabelecimentos/${item.place_id}`}
+                                className="adm-link"
+                              >
+                                {item.reported_place_name ||
+                                  item.place_name ||
+                                  item.place_id}
+                              </Link>
+                              {item.reported_place_hidden_at ? (
+                                <span className="adm-pill adm-pill-amber">
+                                  Já ocultado do mapa
+                                </span>
+                              ) : (
+                                <span className="adm-pill adm-pill-green">
+                                  Visível no mapa
+                                </span>
+                              )}
+                            </div>
+                            {item.approximate_address ? (
+                              <div
+                                className="adm-muted"
+                                style={{ marginTop: 2 }}
+                              >
+                                {item.approximate_address}
+                              </div>
+                            ) : null}
+                          </div>
                         </div>
                       ) : null}
 
                       {item.message ? (
-                        <div style={{ whiteSpace: "pre-wrap" }}>
-                          <strong>Detalhes:</strong> {item.message}
+                        <div className="adm-support-message-box">
+                          <span className="adm-support-location-label">
+                            Mensagem enviada pelo usuário
+                          </span>
+                          <div>{item.message}</div>
                         </div>
                       ) : null}
 
@@ -465,7 +725,9 @@ export default function SupportCockpitPanel({
                             id={`sup-status-${item.id}`}
                             className="adm-select"
                             value={editStatus}
-                            onChange={(e) => setEditStatus(e.target.value)}
+                            onChange={(e) =>
+                              handleStatusChange(item, e.target.value)
+                            }
                           >
                             <option value="open">Em aberto</option>
                             <option value="in_progress">Em análise</option>
@@ -498,15 +760,26 @@ export default function SupportCockpitPanel({
                       </div>
 
                       <div className="adm-field" style={{ marginBottom: 8 }}>
-                        <label
-                          htmlFor={`sup-note-${item.id}`}
-                          className="adm-field-label"
-                        >
-                          Nota de atendimento / conclusão
-                        </label>
+                        <div className="adm-row-between">
+                          <label
+                            htmlFor={`sup-note-${item.id}`}
+                            className="adm-field-label"
+                          >
+                            Nota de atendimento / conclusão
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditNote(buildResolutionNoteSuggestion(item))
+                            }
+                            className="adm-btn adm-btn-secondary adm-btn-xs"
+                          >
+                            Sugerir texto
+                          </button>
+                        </div>
                         <textarea
                           id={`sup-note-${item.id}`}
-                          rows={2}
+                          rows={3}
                           maxLength={2000}
                           placeholder="Registre o retorno dado ou o que foi ajustado…"
                           className="adm-textarea"
@@ -514,6 +787,30 @@ export default function SupportCockpitPanel({
                           onChange={(e) => setEditNote(e.target.value)}
                         />
                       </div>
+
+                      {item.contact_email ? (
+                        <label
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            marginBottom: 8,
+                            fontSize: "0.75rem",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={notifyUser}
+                            onChange={(event) =>
+                              setNotifyUser(event.target.checked)
+                            }
+                          />
+                          <span>
+                            Enviar e-mail de retorno para {item.contact_email}
+                          </span>
+                        </label>
+                      ) : null}
 
                       <div className="adm-row">
                         <button
@@ -525,6 +822,36 @@ export default function SupportCockpitPanel({
                             ? "Salvando…"
                             : "Salvar atendimento"}
                         </button>
+                        {item.category === "nonexistent_place" &&
+                        item.place_id &&
+                        canManagePlace &&
+                        !item.reported_place_hidden_at &&
+                        item.status !== "resolved" ? (
+                          <button
+                            type="button"
+                            disabled={ocultando}
+                            onClick={() => setConfirmOcultarItem(item)}
+                            className="adm-btn adm-btn-danger adm-btn-xs"
+                          >
+                            Ocultar do mapa e resolver
+                          </button>
+                        ) : null}
+                        {item.category === "nonexistent_place" &&
+                        item.place_id &&
+                        canManagePlace &&
+                        item.reported_place_hidden_at &&
+                        item.status !== "resolved" ? (
+                          <button
+                            type="button"
+                            disabled={salvandoId === item.id}
+                            onClick={() => concluirEEnviarDireto(item)}
+                            className="adm-btn adm-btn-primary adm-btn-xs"
+                          >
+                            {item.contact_email
+                              ? "Concluir e enviar e-mail"
+                              : "Concluir solicitação"}
+                          </button>
+                        ) : null}
                         {item.category === "account_help" && item.user_id ? (
                           <Link
                             href={`/admin/usuarios/${item.user_id}`}
@@ -548,6 +875,21 @@ export default function SupportCockpitPanel({
         totalPages={totalPages}
         busy={buscando}
         onPageChange={(nextPage) => buscar({ nextPage })}
+      />
+
+      <ConfirmModal
+        aberto={Boolean(confirmOcultarItem)}
+        titulo="Ocultar estabelecimento do mapa"
+        mensagem={
+          confirmOcultarItem
+            ? `Confirma ocultar "${confirmOcultarItem.reported_place_name || confirmOcultarItem.place_name || "este estabelecimento"}" do mapa (pode ser restaurado depois) e marcar a solicitação como resolvida?${confirmOcultarItem.contact_email ? ` Um e-mail de retorno será enviado para ${confirmOcultarItem.contact_email}.` : ""}`
+            : ""
+        }
+        textoConfirmar="Ocultar e resolver"
+        perigoso={true}
+        carregando={ocultando}
+        onConfirmar={confirmarOcultacaoEResolver}
+        onCancelar={() => setConfirmOcultarItem(null)}
       />
     </PanelCard>
   );

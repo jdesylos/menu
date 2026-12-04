@@ -1,5 +1,9 @@
 import { createRouter } from "next-connect";
 import controller from "infra/controller.js";
+import email from "infra/email.js";
+import { renderBrandedEmailHtml } from "lib/emailLayout.js";
+import { CONTATO_SUPORTE } from "lib/identidade.js";
+import { buildUserActionEmail } from "lib/supportEmailTemplate.js";
 import auditLog from "models/auditLog.js";
 import authorization from "models/authorization.js";
 import emailChange from "models/emailChange.js";
@@ -8,6 +12,7 @@ import {
   ADMIN_PANEL_FEATURES,
   ALL_ADMIN_FEATURES,
 } from "models/features.js";
+import supportRequest from "models/supportRequest.js";
 import user from "models/user.js";
 import { ForbiddenError, ValidationError } from "infra/errors.js";
 
@@ -125,7 +130,6 @@ async function patchHandler(request, response) {
       ip,
       metadata: {
         mode: "verify",
-        token_id: token.id,
         new_email: token.new_email,
       },
     });
@@ -134,9 +138,9 @@ async function patchHandler(request, response) {
     return response.status(202).json({
       mode: "verify",
       pending_email_change: {
-        id: token.id,
         new_email: token.new_email,
         expires_at: token.expires_at,
+        created_at: token.created_at,
       },
     });
   }
@@ -261,6 +265,12 @@ async function patchHandler(request, response) {
 async function deleteHandler(request, response) {
   const actor = request.context.user;
   const targetId = request.query.id;
+  const body =
+    request.body &&
+    typeof request.body === "object" &&
+    !Array.isArray(request.body)
+      ? request.body
+      : {};
 
   if (!user.UUID_PATTERN.test(String(targetId))) {
     await user.findAdminDetailById(targetId);
@@ -274,7 +284,68 @@ async function deleteHandler(request, response) {
     });
   }
 
+  const capturedEmail = targetUser.email || null;
+  const notifyUser = body.notify_user === true && Boolean(capturedEmail);
+  const supportEmail =
+    process.env.SUPPORT_CONTACT_EMAIL?.trim() || CONTATO_SUPORTE;
+  const defaultNotice = buildUserActionEmail({
+    action: "erase",
+    supportEmail,
+  });
+  const emailSubject =
+    typeof body.email_subject === "string" &&
+    body.email_subject.trim().length > 0
+      ? body.email_subject.trim().slice(0, 200)
+      : defaultNotice.subject;
+  const emailBody =
+    typeof body.email_body === "string" && body.email_body.trim().length > 0
+      ? body.email_body.trim().slice(0, 5000)
+      : defaultNotice.text;
+
+  if (
+    typeof body.support_request_id === "string" &&
+    user.UUID_PATTERN.test(body.support_request_id) &&
+    authorization.can(actor, "manage:support")
+  ) {
+    try {
+      await supportRequest.updateByAdmin(actor, body.support_request_id, {
+        status: "resolved",
+        resolution_note: "Conta excluída pela administração.",
+      });
+    } catch {
+      // Segue para a exclusão da conta normalmente.
+    }
+  }
+
   const erased = await user.erase(targetUser.id);
+
+  let emailNotified = false;
+  let emailError = false;
+  if (notifyUser && capturedEmail) {
+    try {
+      await email.send({
+        from: `Menu Spoiler <${CONTATO_SUPORTE}>`,
+        to: capturedEmail,
+        subject: emailSubject,
+        text: emailBody,
+        html: renderBrandedEmailHtml({
+          badge: "Conta excluída",
+          badgeTone: "amber",
+          title: emailSubject,
+          text: emailBody,
+          supportEmail,
+        }),
+      });
+      emailNotified = true;
+    } catch (error) {
+      emailError = true;
+      console.error({
+        name: "UserErasureEmailError",
+        targetUserId: targetUser.id,
+        underlyingErrorName: error?.name,
+      });
+    }
+  }
 
   await auditLog.record({
     action: "admin.user_erased",
@@ -283,9 +354,14 @@ async function deleteHandler(request, response) {
     ip: controller.getClientIp(request),
     metadata: {
       had_admin: authorization.can(targetUser, "admin"),
+      email_notified: emailNotified,
     },
   });
 
   response.setHeader("Cache-Control", "no-store");
-  return response.status(200).json(erased);
+  return response.status(200).json({
+    ...erased,
+    email_notified: emailNotified,
+    email_error: emailError,
+  });
 }
