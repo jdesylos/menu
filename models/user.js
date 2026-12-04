@@ -830,10 +830,11 @@ async function findAdminDetailById(userId) {
         values: [target.id],
       }),
       auditLog.findByUserId(target.id, { limit: 40 }),
+      // O `id` da tabela é o próprio segredo do link enviado ao novo e-mail;
+      // nunca expor em consultas do painel ou serialização SSR.
       database.query({
         text: `
           SELECT
-            id,
             new_email,
             expires_at,
             created_at

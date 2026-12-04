@@ -44,7 +44,6 @@ async function patchHandler(request, response) {
     actorUserId: result.user.id,
     targetUserId: result.user.id,
     ip,
-    metadata: { token_id: result.token.id },
   });
 
   let passwordRecoveryRequested = false;

@@ -9,6 +9,7 @@ import database from "infra/database.js";
 import { formatShortDate, hasFeature } from "lib/adminApi.js";
 import { requireAdmin } from "lib/adminAuth.js";
 import { formatAuditEntry } from "lib/auditLabels.js";
+import auditLog from "models/auditLog.js";
 import authorization from "models/authorization.js";
 import place from "models/place.js";
 import supportRequest from "models/supportRequest.js";
@@ -43,7 +44,7 @@ export async function getServerSideProps(context) {
 
       const [
         summaryRes,
-        auditRes,
+        recentAuditRows,
         initialPlaces,
         initialSupportRaw,
         initialUsers,
@@ -57,18 +58,7 @@ export async function getServerSideProps(context) {
             (SELECT count(*)::int FROM users WHERE deleted_at IS NULL AND 'read:activation_token' = ANY(features)) AS pending_users,
             (SELECT count(*)::int FROM users WHERE deleted_at IS NULL AND 'admin' = ANY(features)) AS admin_users
         ;`),
-        database.query(`
-          SELECT
-            a.id,
-            a.action,
-            a.metadata,
-            a.created_at,
-            u.username AS actor_username
-          FROM audit_logs a
-          LEFT JOIN users u ON u.id = a.actor_user_id
-          ORDER BY a.created_at DESC
-          LIMIT 8
-        ;`),
+        auditLog.findRecentForAdmin(adminUser, { limit: 8 }),
         canManagePlace
           ? place.searchForAdmin({
               q,
@@ -111,7 +101,7 @@ export async function getServerSideProps(context) {
 
       return {
         resumo: serialize(summaryRes.rows[0]),
-        recentAudit: serialize(auditRes.rows),
+        recentAudit: serialize(recentAuditRows),
         initialPlaceQuery: { q, visibility, has_menu: hasMenu },
         initialPlaces: serialize(initialPlaces),
         initialSupportRequests: serialize(initialSupportRequests),

@@ -130,7 +130,6 @@ async function patchHandler(request, response) {
       ip,
       metadata: {
         mode: "verify",
-        token_id: token.id,
         new_email: token.new_email,
       },
     });
@@ -139,9 +138,9 @@ async function patchHandler(request, response) {
     return response.status(202).json({
       mode: "verify",
       pending_email_change: {
-        id: token.id,
         new_email: token.new_email,
         expires_at: token.expires_at,
+        created_at: token.created_at,
       },
     });
   }
