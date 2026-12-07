@@ -43,8 +43,25 @@ export default function EmailComposerModal({
   useEffect(() => {
     const el = textareaRef.current;
     if (!aberto || !el) return;
+    const modalEl = el.closest(".adm-modal");
+    const prevScrollTop = modalEl ? modalEl.scrollTop : null;
     el.style.height = "auto";
     el.style.height = `${Math.max(180, el.scrollHeight + 2)}px`;
+    if (modalEl && prevScrollTop !== null) {
+      modalEl.scrollTop = prevScrollTop;
+      const atEnd =
+        document.activeElement === el &&
+        el.selectionStart === el.value.length &&
+        el.selectionEnd === el.value.length;
+      if (atEnd) {
+        const overflowBottom =
+          el.getBoundingClientRect().bottom -
+          (modalEl.getBoundingClientRect().bottom - 24);
+        if (overflowBottom > 0) {
+          modalEl.scrollTop += overflowBottom;
+        }
+      }
+    }
   }, [aberto, body]);
 
   if (!aberto) return null;
