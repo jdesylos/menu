@@ -425,7 +425,13 @@ export default function SupportCockpitPanel({
           Nenhuma solicitação encontrada para este filtro.
         </p>
       ) : (
-        <ul className="adm-list adm-list-compact">
+        <ul
+          className={
+            expandedId
+              ? "adm-list adm-list--expanded"
+              : "adm-list adm-list-compact"
+          }
+        >
           {items.map((item) => {
             const catMeta = CATEGORY_META[item.category] || {
               label: item.category,
