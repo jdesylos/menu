@@ -213,5 +213,22 @@ describe("GET /api/v1/menus", () => {
 
       expect(body.can_edit).toBe(false);
     });
+
+    test("Admin reading another user's menu", async () => {
+      const placeId = await createPlace("Bar Editado por Admin");
+      await send(placeId, "Virado", await sessionForActivatedUser());
+
+      const created = await orchestrator.createUser();
+      const activated = await orchestrator.activateUser(created);
+      const admin = await orchestrator.addFeaturesToUser(activated, [
+        "manage:menu",
+      ]);
+      const adminSession = await orchestrator.createSession(admin);
+
+      const { status, body } = await read(placeId, adminSession);
+
+      expect(status).toBe(200);
+      expect(body.can_edit).toBe(true);
+    });
   });
 });
