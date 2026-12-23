@@ -1,5 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { apiFetch, centsToInput, parsePriceToCents } from "lib/adminApi.js";
+import {
+  applyMenuTextReplace,
+  previewMenuTextReplace,
+} from "lib/menuTextReplace.js";
 
 function emptyItem() {
   return {
@@ -42,6 +46,13 @@ export default function EditorCardapio({
   const [erro, setErro] = useState(null);
   const [sucesso, setSucesso] = useState(null);
   const [salvando, setSalvando] = useState(false);
+  const [mostrarTroca, setMostrarTroca] = useState(false);
+  const [buscaLote, setBuscaLote] = useState("");
+  const [substituirLote, setSubstituirLote] = useState("");
+  const [escopoLote, setEscopoLote] = useState("all");
+  const [desfazerSections, setDesfazerSections] = useState(null);
+  const [avisoLote, setAvisoLote] = useState(null);
+  const buscaInputRef = useRef(null);
 
   function addSection() {
     setSections((prev) => [...prev, { title: "", items: [emptyItem()] }]);
@@ -105,6 +116,82 @@ export default function EditorCardapio({
       const [moved] = next.splice(sectionIdx, 1);
       next.splice(target, 0, moved);
       return next;
+    });
+  }
+
+  const parsedSectionScope =
+    escopoLote === "all" ? null : Number.parseInt(escopoLote, 10);
+  const sectionScopeIndex =
+    Number.isInteger(parsedSectionScope) &&
+    parsedSectionScope >= 0 &&
+    parsedSectionScope < sections.length
+      ? parsedSectionScope
+      : null;
+
+  const previaLote = previewMenuTextReplace(
+    sections,
+    buscaLote,
+    substituirLote,
+    { sectionIndex: sectionScopeIndex },
+  );
+
+  function abrirTrocaEmLote(targetScope = "all") {
+    setEscopoLote(targetScope);
+    setMostrarTroca(true);
+    setAvisoLote(null);
+    setTimeout(() => {
+      buscaInputRef.current?.focus();
+    }, 0);
+  }
+
+  function aplicarTrocaEmLote() {
+    setErro(null);
+    setSucesso(null);
+    setAvisoLote(null);
+
+    if (!buscaLote.trim()) {
+      setAvisoLote({
+        tone: "warn",
+        text: "Informe o texto que deseja trocar.",
+      });
+      return;
+    }
+
+    const result = applyMenuTextReplace(sections, buscaLote, substituirLote, {
+      sectionIndex: sectionScopeIndex,
+    });
+
+    if (result.wouldEmptyName) {
+      setAvisoLote({
+        tone: "error",
+        text: "Essa substituição deixaria pelo menos um prato sem nome.",
+      });
+      return;
+    }
+
+    if (result.itemCount === 0) {
+      setAvisoLote({
+        tone: "warn",
+        text: "Nenhum prato alterado com esse texto.",
+      });
+      return;
+    }
+
+    setDesfazerSections(sections);
+    setSections(result.sections);
+    setAvisoLote({
+      tone: "info",
+      text: `${result.itemCount} prato(s) alterado(s) (${result.occurrenceCount} ocorrência(s)). Salve o cardápio para publicar.`,
+    });
+  }
+
+  function desfazerTrocaEmLote() {
+    if (!desfazerSections) return;
+    setSections(desfazerSections);
+    setDesfazerSections(null);
+    setAvisoLote({
+      tone: "info",
+      text: "Substituição em lote desfeita.",
     });
   }
 
@@ -193,14 +280,141 @@ export default function EditorCardapio({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={addSection}
-          className="adm-btn adm-btn-secondary adm-btn-sm"
-        >
-          + Seção
-        </button>
+        <div className="adm-row">
+          <button
+            type="button"
+            onClick={() => {
+              if (mostrarTroca) {
+                setMostrarTroca(false);
+              } else {
+                abrirTrocaEmLote("all");
+              }
+            }}
+            className="adm-btn adm-btn-secondary adm-btn-sm"
+          >
+            {mostrarTroca ? "Fechar troca em lote" : "Trocar texto em lote"}
+          </button>
+          <button
+            type="button"
+            onClick={addSection}
+            className="adm-btn adm-btn-secondary adm-btn-sm"
+          >
+            + Seção
+          </button>
+        </div>
       </div>
+
+      {mostrarTroca ? (
+        <div className="adm-section-box" style={{ marginBottom: 12 }}>
+          <div className="adm-row-between" style={{ marginBottom: 6 }}>
+            <strong>Substituir texto nos pratos</strong>
+            <span className="adm-muted">
+              {!buscaLote.trim()
+                ? "Busca em nomes e ingredientes (sem diferenciar maiúsculas)."
+                : previaLote.wouldEmptyName
+                  ? "Essa troca deixaria um prato sem nome."
+                  : previaLote.itemCount === 0
+                    ? "Nenhuma ocorrência encontrada."
+                    : `${previaLote.itemCount} prato(s) e ${previaLote.occurrenceCount} ocorrência(s) serão alterados.`}
+            </span>
+          </div>
+
+          <div className="adm-form-grid">
+            <div className="adm-field">
+              <label htmlFor="batch-find" className="adm-field-label">
+                Trocar
+              </label>
+              <input
+                ref={buscaInputRef}
+                id="batch-find"
+                type="text"
+                maxLength={200}
+                placeholder="ex.: 800ml"
+                className="adm-input"
+                value={buscaLote}
+                onChange={(event) => {
+                  setBuscaLote(event.target.value);
+                  setAvisoLote(null);
+                }}
+              />
+            </div>
+
+            <div className="adm-field">
+              <label htmlFor="batch-replace" className="adm-field-label">
+                Por
+              </label>
+              <input
+                id="batch-replace"
+                type="text"
+                maxLength={200}
+                placeholder="ex.: 600ml (vazio para remover)"
+                className="adm-input"
+                value={substituirLote}
+                onChange={(event) => {
+                  setSubstituirLote(event.target.value);
+                  setAvisoLote(null);
+                }}
+              />
+            </div>
+
+            <div className="adm-field">
+              <label htmlFor="batch-scope" className="adm-field-label">
+                Onde aplicar
+              </label>
+              <select
+                id="batch-scope"
+                className="adm-select"
+                value={
+                  sectionScopeIndex === null ? "all" : String(sectionScopeIndex)
+                }
+                onChange={(event) => {
+                  setEscopoLote(event.target.value);
+                  setAvisoLote(null);
+                }}
+              >
+                <option value="all">Cardápio todo</option>
+                {sections.map((sec, idx) => (
+                  <option key={idx} value={String(idx)}>
+                    {sec.title.trim()
+                      ? `Seção ${idx + 1}: ${sec.title.trim()}`
+                      : `Seção ${idx + 1} (sem título)`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="adm-row">
+            <button
+              type="button"
+              onClick={aplicarTrocaEmLote}
+              disabled={previaLote.itemCount === 0 || previaLote.wouldEmptyName}
+              className="adm-btn adm-btn-primary adm-btn-xs"
+            >
+              Aplicar substituição
+            </button>
+            {desfazerSections ? (
+              <button
+                type="button"
+                onClick={desfazerTrocaEmLote}
+                className="adm-btn adm-btn-secondary adm-btn-xs"
+              >
+                Desfazer última troca
+              </button>
+            ) : null}
+          </div>
+
+          {avisoLote ? (
+            <div
+              className={`adm-alert adm-alert-${avisoLote.tone}`}
+              role="status"
+              style={{ marginTop: 8, marginBottom: 0 }}
+            >
+              {avisoLote.text}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {sections.map((section, sIdx) => (
         <div key={sIdx} className="adm-section-box">
@@ -220,6 +434,13 @@ export default function EditorCardapio({
             </div>
 
             <div className="adm-row">
+              <button
+                type="button"
+                onClick={() => abrirTrocaEmLote(String(sIdx))}
+                className="adm-btn adm-btn-secondary adm-btn-sm"
+              >
+                Trocar texto
+              </button>
               <button
                 type="button"
                 onClick={() => moveSection(sIdx, -1)}
