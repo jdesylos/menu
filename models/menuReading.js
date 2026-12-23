@@ -25,6 +25,10 @@ Regras:
 - Não invente pratos. Só o que está escrito na folha.
 - Se o mesmo prato tem vários preços por tamanho (P/M/G, 175ml/250ml/garrafa),
   gere um item por tamanho, com o tamanho entre parênteses no nome.
+  Antes de gerar os itens de uma tabela com várias colunas de preço, confira
+  com atenção redobrada os dígitos e unidades do cabeçalho de cada coluna
+  (por exemplo, 400ml, 600ml, 800ml, 1L; copo vs. jarra) para não confundir
+  6 com 8 ou repetir o rótulo errado em toda a seção.
 - ingredientes é a descrição do prato quando houver, senão null.
 - Ignore texto que não faz parte do cardápio: endereço, telefone, redes sociais,
   horário de funcionamento, avisos legais.
