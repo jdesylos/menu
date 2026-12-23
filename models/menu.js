@@ -27,8 +27,9 @@ import {
 //
 // - **Fotografando no lugar** (`position`, a até 100 m dele): qualquer conta,
 //   e qualquer mudança. É quem está vendo a folha.
-// - **Sem fotografar**: só quem mandou o cardápio que vale, e só o TEXTO dos
-//   pratos que já estão nele — todos voltam, pelo `id`, e nenhum entra.
+// - **À distância (sem trava de 100 m)**: quem mandou o cardápio que vale ou
+//   uma conta com permissão administrativa (`manage:menu`) pode editar texto,
+//   apagar/adicionar pratos ou refazer o cardápio sem enviar `position`.
 //
 // Sem essa separação, qualquer conta trocava o preço de qualquer lugar do mapa
 // com um POST, e ninguém revisa o que chega. Era o motivo da trava que havia
@@ -110,12 +111,18 @@ async function replace(user, values) {
 
   rejectItemsNotIn(base, values.items);
 
+  const autorOuAdmin = canEditText(user, base);
   let distance = null;
   if (values.position) {
     distance = distanceInMeters(values.place, values.position);
-    rejectOutOfReach(values.position, distance);
-  } else {
-    rejectMoreThanText(user, base, values.items);
+    if (!autorOuAdmin) {
+      rejectOutOfReach(values.position, distance);
+    }
+  } else if (!autorOuAdmin) {
+    throw new ForbiddenError({
+      message: "Só quem mandou este cardápio pode editá-lo à distância.",
+      action: "Para trocar o cardápio, fotografe-o no lugar.",
+    });
   }
 
   const id = await insert(user, values, {
@@ -157,7 +164,14 @@ async function saveByAdmin(adminUser, input) {
 
     rejectItemsNotIn(base, values.items);
 
-    id = await insert(adminUser, values, {
+    // Edição administrativa preserva o autor original em `created_by` para
+    // não retirar o "Editar" de quem enviou o cardápio pelo aplicativo; o
+    // responsável pela edição fica registrado no `audit_logs`.
+    const owner = base.created_by
+      ? { ...adminUser, id: base.created_by }
+      : adminUser;
+
+    id = await insert(owner, values, {
       replaces: base.id,
       distance: null,
     });
@@ -289,31 +303,6 @@ function rejectItemsNotIn(base, items) {
     throw new ValidationError({
       message: "Um dos pratos não é do cardápio que está sendo substituído.",
       action: "Abra o cardápio do lugar de novo e refaça as mudanças.",
-    });
-  }
-}
-
-// Sem fotografar: só quem mandou, e só o texto — todos os pratos de antes
-// voltam, e nenhum entra. Os `id` já são únicos (`parseInput`) e todos do
-// cardápio substituído (`rejectItemsNotIn`), então contar basta.
-function rejectMoreThanText(user, base, items) {
-  if (!canEditText(user, base)) {
-    throw new ForbiddenError({
-      message: "Só quem mandou este cardápio pode mudar o texto dele.",
-      action: "Para trocar o cardápio, fotografe-o no lugar.",
-    });
-  }
-
-  const sameItems =
-    items.every((item) => item.id !== undefined) &&
-    items.length === itemIdsOf(base).length;
-
-  if (!sameItems) {
-    throw new ForbiddenError({
-      message:
-        "Sem fotografar, só se muda o texto dos pratos que já estão no cardápio.",
-      action:
-        "Para tirar ou acrescentar pratos, fotografe o cardápio no lugar.",
     });
   }
 }
@@ -694,17 +683,17 @@ async function findLatestByPlaceId(placeId) {
   };
 }
 
-// Se `user` pode mudar o TEXTO de `found` — nome, descrição, preço, título —
-// de onde estiver, sem fotografar: só quem mandou aquele cardápio. Quem não o
-// mandou só o troca fotografando de novo, no lugar — ver `create`.
+// Se `user` pode editar o cardápio `found` à distância pelo aplicativo (sem
+// trava de 100 m): quem mandou o cardápio que vale ou uma conta com
+// permissão administrativa (`manage:menu`), desde que possua `create:menu`.
 //
-// É o que o aplicativo pergunta para mostrar o botão de editar, e o que
-// `create` confere quando o pedido chega sem posição.
+// É o que `GET /api/v1/menus` devolve em `can_edit`, e o que `replace`
+// confere quando o pedido chega sem posição (ou com posição fora do raio).
 function canEditText(user, found) {
   return (
     typeof user.id === "string" &&
-    user.id === found.created_by &&
-    authorization.can(user, "create:menu")
+    authorization.can(user, "create:menu") &&
+    (user.id === found.created_by || authorization.can(user, "manage:menu"))
   );
 }
 

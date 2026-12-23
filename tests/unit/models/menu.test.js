@@ -203,27 +203,57 @@ describe("models/menu.js", () => {
     });
 
     test("by who sent it, leaving an item out", async () => {
-      bancoQueRecusa();
+      const gravacoes = bancoQueGrava();
       const semUm = corrigido();
       semUm.sections[0].items.pop();
 
-      await expect(menu.create(AUTORA, semUm)).rejects.toMatchObject({
-        name: "ForbiddenError",
-        message:
-          "Sem fotografar, só se muda o texto dos pratos que já estão no cardápio.",
-      });
-      expect(database.query).toHaveBeenCalledTimes(2);
+      const created = await menu.create(AUTORA, semUm);
+
+      expect(created).toEqual(guardado);
+      expect(gravacoes[0][5]).toBe(BASE.id);
+      expect(gravacoes[0][6]).toBeNull();
     });
 
     test("by who sent it, adding an item", async () => {
-      bancoQueRecusa();
+      const gravacoes = bancoQueGrava();
       const comUmNovo = corrigido();
       comUmNovo.sections[0].items.push({ name: "Falafel" });
 
-      await expect(menu.create(AUTORA, comUmNovo)).rejects.toMatchObject({
-        name: "ForbiddenError",
+      const created = await menu.create(AUTORA, comUmNovo);
+
+      expect(created).toEqual(guardado);
+      expect(gravacoes[0][5]).toBe(BASE.id);
+      expect(gravacoes[0][6]).toBeNull();
+    });
+
+    test("by who sent it, even with position away from the place", async () => {
+      const gravacoes = bancoQueGrava();
+
+      const created = await menu.create(AUTORA, {
+        ...cardapioPara(LUGAR.id),
+        replaces: BASE.id,
+        position: aoNorte(2100),
       });
-      expect(database.query).toHaveBeenCalledTimes(2);
+
+      expect(created).toEqual(guardado);
+      expect(gravacoes[0][5]).toBe(BASE.id);
+    });
+
+    test("by an admin on another user's menu, without photographing", async () => {
+      const gravacoes = bancoQueGrava();
+      const admin = {
+        id: OUTRA.id,
+        features: ["create:menu", "manage:menu"],
+      };
+
+      const created = await menu.create(admin, {
+        ...cardapioPara(LUGAR.id),
+        replaces: BASE.id,
+      });
+
+      expect(created).toEqual(guardado);
+      expect(gravacoes[0][5]).toBe(BASE.id);
+      expect(gravacoes[0][6]).toBeNull();
     });
 
     test("by another account, without photographing", async () => {
@@ -231,7 +261,7 @@ describe("models/menu.js", () => {
 
       await expect(menu.create(OUTRA, corrigido())).rejects.toMatchObject({
         name: "ForbiddenError",
-        message: "Só quem mandou este cardápio pode mudar o texto dele.",
+        message: "Só quem mandou este cardápio pode editá-lo à distância.",
       });
       expect(database.query).toHaveBeenCalledTimes(2);
     });
@@ -401,6 +431,24 @@ describe("models/menu.js", () => {
       const presa = { id: CONTA.id, features: ["read:user:self"] };
 
       expect(menu.canEditText(presa, cardapio)).toBe(false);
+    });
+
+    test("by an admin on another user's menu", () => {
+      const admin = {
+        id: "5e0f3c2a-9d1b-4c7e-8a6f-2b4d6e8f0a1c",
+        features: ["create:menu", "manage:menu"],
+      };
+
+      expect(menu.canEditText(admin, cardapio)).toBe(true);
+    });
+
+    test("by an admin without create:menu", () => {
+      const adminSemCreate = {
+        id: "5e0f3c2a-9d1b-4c7e-8a6f-2b4d6e8f0a1c",
+        features: ["manage:menu"],
+      };
+
+      expect(menu.canEditText(adminSemCreate, cardapio)).toBe(false);
     });
   });
 });

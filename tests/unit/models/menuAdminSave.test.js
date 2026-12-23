@@ -86,10 +86,47 @@ describe("models/menu.js .saveByAdmin()", () => {
     });
 
     expect(saved.id).toBe(NEW_MENU_ID);
+    // Edição administrativa preserva o autor original em `created_by`.
+    expect(database.query.mock.calls[1][0].values[1]).toBe(
+      "00000000-0000-4000-8000-000000000001",
+    );
     expect(cdn.forget).toHaveBeenCalledWith([
       ...place.cacheTagsOf(HIDDEN_PLACE),
       `menu-${PLACE_ID}`,
     ]);
+  });
+
+  test("attributes created_by to the admin when creating the first menu", async () => {
+    place.findOneById.mockResolvedValue(HIDDEN_PLACE);
+
+    database.query
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ id: NEW_MENU_ID }] })
+      .mockResolvedValueOnce({
+        rowCount: 1,
+        rows: [
+          {
+            id: NEW_MENU_ID,
+            place_id: PLACE_ID,
+            replaces_menu_id: null,
+            currency: "BRL",
+            sections: [{ title: "Pratos", items: [{ name: "Novo Prato" }] }],
+          },
+        ],
+      });
+
+    const saved = await menu.saveByAdmin(ADMIN_USER, {
+      place_id: PLACE_ID,
+      currency: "BRL",
+      sections: [
+        {
+          title: "Pratos",
+          items: [{ name: "Novo Prato", price_cents: 4500 }],
+        },
+      ],
+    });
+
+    expect(saved.id).toBe(NEW_MENU_ID);
+    expect(database.query.mock.calls[0][0].values[1]).toBe(ADMIN_USER.id);
   });
 
   test("returns 409 ConflictError when another revision raced ahead", async () => {

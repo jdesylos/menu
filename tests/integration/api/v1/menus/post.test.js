@@ -453,20 +453,22 @@ describe("POST /api/v1/menus", () => {
       expect(audit.rows[0].total).toBe(1);
     });
 
-    test("By who sent it, leaving an item out", async () => {
-      const placeId = await createPlace("Bar do Prato Sumido");
+    test("By who sent it, leaving an item out or adding a new item without GPS", async () => {
+      const placeId = await createPlace("Bar do Prato Removido e Novo");
       const author = await sessionFor();
       await send(menuFor(placeId), author);
       const edited = withNewPrice(await current(placeId), 4500);
       edited.sections[0].items.pop();
+      edited.sections[0].items.push({ name: "Prato Extra", price_cents: 2900 });
 
       const { status, body } = await send(edited, author);
 
-      expect(status).toBe(403);
-      expect(body.action).toBe(
-        "Para tirar ou acrescentar pratos, fotografe o cardápio no lugar.",
-      );
-      expect(await storedMenus(placeId)).toHaveLength(1);
+      expect(status).toBe(201);
+      expect(body.sections[0].items.map((i) => i.name)).toEqual([
+        "Virado à paulista",
+        "Prato Extra",
+      ]);
+      expect(await storedMenus(placeId)).toHaveLength(2);
     });
 
     test("By another account, without photographing", async () => {
@@ -480,9 +482,23 @@ describe("POST /api/v1/menus", () => {
 
       expect(status).toBe(403);
       expect(body.message).toBe(
-        "Só quem mandou este cardápio pode mudar o texto dele.",
+        "Só quem mandou este cardápio pode editá-lo à distância.",
       );
       expect(await storedMenus(placeId)).toHaveLength(1);
+    });
+
+    test("By an admin on another user's menu, without photographing", async () => {
+      const placeId = await createPlace("Bar Corrigido pelo Admin no App");
+      await send(menuFor(placeId), await sessionFor());
+      const admin = await sessionFor(["manage:menu"]);
+
+      const { status, body } = await send(
+        withNewPrice(await current(placeId), 4900),
+        admin,
+      );
+
+      expect(status).toBe(201);
+      expect(body.sections[0].items[0].price_cents).toBe(4900);
     });
 
     test("By another account, photographing at the place", async () => {
