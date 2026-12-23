@@ -234,6 +234,10 @@ export default function PlaceForm({
         setMapZoom(nextZoom);
         setFocusSeq((seq) => seq + 1);
 
+        const hasTypedNumber = Boolean(
+          target.number.trim() || splitStreetAndNumber(target.street).number,
+        );
+
         if (data.precision === "number") {
           setGeoFeedback({
             tone: "info",
@@ -241,11 +245,15 @@ export default function PlaceForm({
           });
         } else if (data.precision === "street") {
           setGeoFeedback({
-            tone: "info",
+            tone: hasTypedNumber ? "warn" : "info",
             text:
               mode === "cep"
-                ? "Endereço e mapa atualizados pelo CEP. Informe o número ou arraste o pino para ajuste fino."
-                : "Mapa atualizado pela rua. Informe o número ou arraste o pino para o ponto exato.",
+                ? hasTypedNumber
+                  ? "Endereço atualizado pelo CEP, mas o número não foi localizado na base do mapa. Posição aproximada pela via; arraste o pino para o ponto exato."
+                  : "Endereço e mapa atualizados pelo CEP. Informe o número ou arraste o pino para ajuste fino."
+                : hasTypedNumber
+                  ? "Número não localizado na base do mapa; posição aproximada pela via. Arraste o pino para o ponto exato."
+                  : "Mapa atualizado pela rua. Informe o número ou arraste o pino para o ponto exato.",
           });
         } else if (data.precision === "postcode") {
           setGeoFeedback({

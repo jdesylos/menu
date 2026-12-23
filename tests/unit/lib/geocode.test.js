@@ -342,4 +342,255 @@ describe("lib/geocode.js", () => {
     expect(result.found).toBe(false);
     expect(result.coordinates).toBeNull();
   });
+
+  test("rejects mismatched house numbers and prefers street segment over distant POIs like Instituto Butantan", async () => {
+    const fetchMock = jest.fn(async (url) => {
+      if (url.includes("viacep.com.br/ws/05503001/json/")) {
+        return {
+          ok: true,
+          json: async () => ({
+            logradouro: "Avenida Vital Brasil",
+            bairro: "Butantã",
+            localidade: "São Paulo",
+            uf: "SP",
+          }),
+        };
+      }
+      if (url.includes("photon.komoot.io/api/")) {
+        return {
+          ok: true,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [-46.7199949, -23.5666397] },
+                properties: {
+                  countrycode: "BR",
+                  type: "house",
+                  osm_key: "amenity",
+                  name: "Instituto Butantan",
+                  street: "Avenida Vital Brasil",
+                  housenumber: "1500",
+                  locality: "Caxingui",
+                  district: "Butantã",
+                  city: "São Paulo",
+                  state: "São Paulo",
+                  postcode: "05503-001",
+                },
+              },
+              {
+                geometry: { coordinates: [-46.7081685, -23.5719127] },
+                properties: {
+                  countrycode: "BR",
+                  type: "house",
+                  osm_key: "building",
+                  name: "Estação Butantã",
+                  street: "Avenida Vital Brasil",
+                  housenumber: "427",
+                  locality: "Caxingui",
+                  district: "Butantã",
+                  city: "São Paulo",
+                  state: "São Paulo",
+                  postcode: "05503-001",
+                },
+              },
+              {
+                geometry: { coordinates: [-46.7092727, -23.5710774] },
+                properties: {
+                  countrycode: "BR",
+                  type: "street",
+                  osm_key: "highway",
+                  name: "Avenida Vital Brasil",
+                  locality: "Caxingui",
+                  district: "Butantã",
+                  city: "São Paulo",
+                  state: "São Paulo",
+                  postcode: "05503-001",
+                },
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org/search")) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              lat: "-23.5719124",
+              lon: "-46.7066403",
+              name: "Avenida Vital Brasil",
+              category: "highway",
+              addresstype: "primary",
+              display_name:
+                "Avenida Vital Brasil, Caxingui, Butantã, São Paulo, SP, 05503-001, Brasil",
+              address: {
+                road: "Avenida Vital Brasil",
+                suburb: "Caxingui",
+                city_district: "Butantã",
+                city: "São Paulo",
+                state: "São Paulo",
+                "ISO3166-2-lvl4": "BR-SP",
+                postcode: "05503-001",
+                country_code: "br",
+              },
+            },
+          ],
+        };
+      }
+      return { ok: false };
+    });
+
+    const result = await geocodeAddress(
+      {
+        mode: "address",
+        postcode: "05503-001",
+        street: "Av. Vital Brasil",
+        number: "397",
+        neighborhood: "Butantã",
+        locality: "São Paulo",
+        region: "SP",
+      },
+      { fetchImpl: fetchMock },
+    );
+
+    expect(result.found).toBe(true);
+    expect(result.precision).toBe("street");
+    expect(result.coordinates.latitude).toBe(-23.571077);
+    expect(result.coordinates.longitude).toBe(-46.709273);
+  });
+
+  test("continues to Nominatim for exact number match even when Photon returns a street fallback", async () => {
+    const fetchMock = jest.fn(async (url) => {
+      if (url.includes("photon.komoot.io/api/")) {
+        return {
+          ok: true,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [-46.7092727, -23.5710774] },
+                properties: {
+                  countrycode: "BR",
+                  type: "street",
+                  osm_key: "highway",
+                  name: "Avenida Vital Brasil",
+                  district: "Butantã",
+                  city: "São Paulo",
+                  state: "SP",
+                  postcode: "05503-001",
+                },
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes("nominatim.openstreetmap.org/search")) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              lat: "-23.570853",
+              lon: "-46.710913",
+              name: "Lanchonete Vital",
+              category: "place",
+              addresstype: "house",
+              display_name:
+                "397, Avenida Vital Brasil, Butantã, São Paulo, SP, 05503-001, Brasil",
+              address: {
+                house_number: "397",
+                road: "Avenida Vital Brasil",
+                suburb: "Butantã",
+                city: "São Paulo",
+                state: "São Paulo",
+                "ISO3166-2-lvl4": "BR-SP",
+                postcode: "05503-001",
+                country_code: "br",
+              },
+            },
+          ],
+        };
+      }
+      return { ok: false };
+    });
+
+    const result = await geocodeAddress(
+      {
+        mode: "address",
+        postcode: "05503-001",
+        street: "Avenida Vital Brasil",
+        number: "397",
+        neighborhood: "Butantã",
+        locality: "São Paulo",
+        region: "SP",
+      },
+      { fetchImpl: fetchMock },
+    );
+
+    expect(result.found).toBe(true);
+    expect(result.precision).toBe("number");
+    expect(result.coordinates.latitude).toBe(-23.570853);
+    expect(result.coordinates.longitude).toBe(-46.710913);
+  });
+
+  test("prefers street feature over numbered POIs when searching by CEP without house number", async () => {
+    const fetchMock = jest.fn(async (url) => {
+      if (url.includes("viacep.com.br/ws/05503001/json/")) {
+        return {
+          ok: true,
+          json: async () => ({
+            logradouro: "Avenida Vital Brasil",
+            bairro: "Butantã",
+            localidade: "São Paulo",
+            uf: "SP",
+          }),
+        };
+      }
+      if (url.includes("photon.komoot.io/api/")) {
+        return {
+          ok: true,
+          json: async () => ({
+            features: [
+              {
+                geometry: { coordinates: [-46.7199949, -23.5666397] },
+                properties: {
+                  countrycode: "BR",
+                  type: "house",
+                  name: "Instituto Butantan",
+                  street: "Avenida Vital Brasil",
+                  housenumber: "1500",
+                  district: "Butantã",
+                  city: "São Paulo",
+                  state: "São Paulo",
+                  postcode: "05503-001",
+                },
+              },
+              {
+                geometry: { coordinates: [-46.7092727, -23.5710774] },
+                properties: {
+                  countrycode: "BR",
+                  type: "street",
+                  osm_key: "highway",
+                  name: "Avenida Vital Brasil",
+                  district: "Butantã",
+                  city: "São Paulo",
+                  state: "São Paulo",
+                  postcode: "05503-001",
+                },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    });
+
+    const result = await geocodeAddress(
+      { mode: "cep", postcode: "05503-001" },
+      { fetchImpl: fetchMock },
+    );
+
+    expect(result.found).toBe(true);
+    expect(result.precision).toBe("street");
+    expect(result.coordinates.latitude).toBe(-23.571077);
+    expect(result.coordinates.longitude).toBe(-46.709273);
+  });
 });
