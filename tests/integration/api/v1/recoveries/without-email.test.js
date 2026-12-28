@@ -120,8 +120,21 @@ describe("GET & POST /api/v1/recoveries/without-email (Cláusula 1.4)", () => {
     expect(unknownRes.status).toBe(202);
     expect(unknownRes.body).toEqual(noHistoryRes.body);
 
-    // Nenhum e-mail automático de troca foi enviado em nenhum dos três casos.
-    expect(await listEmails()).toHaveLength(0);
+    // Nenhum e-mail automático de troca foi enviado aos solicitantes; apenas os
+    // 2 chamados abertos após a criação do admin notificaram a fila interna.
+    const sentAfterEscalations = await listEmails();
+    const allRecipients = sentAfterEscalations.flatMap((e) => e.recipients);
+    expect(allRecipients).not.toContain("<leitor.novo@menuspoiler.com.br>");
+    expect(allRecipients).not.toContain("<invasor@menuspoiler.com.br>");
+    expect(allRecipients).not.toContain("<desconhecido@menuspoiler.com.br>");
+    expect(sentAfterEscalations).toHaveLength(2);
+    expect(
+      sentAfterEscalations.every(
+        (e) =>
+          e.recipients.length === 1 &&
+          e.recipients[0] === "<admin.antigo@menuspoiler.com.br>",
+      ),
+    ).toBe(true);
 
     const supportRows = await database.query(
       "SELECT category, user_id, contact_email, account_identifier, metadata FROM support_requests ORDER BY created_at ASC;",
@@ -180,7 +193,7 @@ describe("GET & POST /api/v1/recoveries/without-email (Cláusula 1.4)", () => {
       createdAt: new Date(),
     });
 
-    // Tentativa inconclusiva (local errado) vai para atendimento e não envia e-mail.
+    // Tentativa inconclusiva (local errado) vai para atendimento e não envia link ao solicitante.
     const wrongPlaceRes = await submitWithoutEmail({
       account_identifier: "dono_com_cardapio",
       new_email: "dono.novo@menuspoiler.com.br",
@@ -189,7 +202,11 @@ describe("GET & POST /api/v1/recoveries/without-email (Cláusula 1.4)", () => {
       activity_locality: "São Paulo",
     });
     expect(wrongPlaceRes.status).toBe(202);
-    expect(await listEmails()).toHaveLength(0);
+    expect(
+      (await listEmails()).some((e) =>
+        e.recipients.includes("<dono.novo@menuspoiler.com.br>"),
+      ),
+    ).toBe(false);
 
     // Conflito com novo e-mail já em uso nunca vaza erro 400 de e-mail em uso.
     const collisionRes = await submitWithoutEmail({
@@ -201,7 +218,11 @@ describe("GET & POST /api/v1/recoveries/without-email (Cláusula 1.4)", () => {
     });
     expect(collisionRes.status).toBe(202);
     expect(collisionRes.body).toEqual(wrongPlaceRes.body);
-    expect(await listEmails()).toHaveLength(0);
+    expect(
+      (await listEmails()).some((e) =>
+        e.recipients.includes("<emuso@menuspoiler.com.br>"),
+      ),
+    ).toBe(false);
 
     // Tentativa válida: aprova envio de confirmação para o novo e-mail.
     const okRes = await submitWithoutEmail({
@@ -241,7 +262,9 @@ describe("GET & POST /api/v1/recoveries/without-email (Cláusula 1.4)", () => {
     expect(recoveryMail.recipients[0]).toBe("<dono.novo@menuspoiler.com.br>");
     expect(recoveryMail.text).toContain("/senha/recuperar/");
 
-    // 4ª tentativa no mesmo alvo dispara rate limit (429) sem duplicar spam no suporte.
+    await orchestrator.deleteAllEmails();
+
+    // 4ª tentativa no mesmo alvo dispara rate limit (429) sem duplicar spam no suporte nem enviar e-mail aos admins.
     const abuseRes = await submitWithoutEmail({
       account_identifier: "dono_com_cardapio",
       new_email: "tentativa.extra@menuspoiler.com.br",
@@ -253,6 +276,7 @@ describe("GET & POST /api/v1/recoveries/without-email (Cláusula 1.4)", () => {
       new_email: "outra.tentativa.extra@menuspoiler.com.br",
     });
     expect(abuseRes2.status).toBe(429);
+    expect(await listEmails()).toHaveLength(0);
 
     const supportAfterAbuse = await database.query({
       text: "SELECT metadata FROM support_requests WHERE user_id = $1 AND metadata->>'reason' = 'abuse_rate_limit';",

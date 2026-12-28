@@ -1,4 +1,5 @@
 import {
+  buildAdminNewRequestEmailContent,
   buildPlaceActionEmail,
   buildResolutionEmailContent,
   buildResolutionNoteSuggestion,
@@ -51,5 +52,67 @@ describe("lib/supportEmailTemplate.js", () => {
     });
     expect(resNotice.text).toContain("Retorno da equipe:");
     expect(resNotice.text).toContain("E-mail atualizado conforme pedido.");
+  });
+
+  test("builds admin notification emails for all request categories and sanitizes subject newlines", () => {
+    const missing = buildAdminNewRequestEmailContent(
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        category: "missing_place",
+        place_name: "Padaria Estrela\r\nInjetada",
+        approximate_address: "Rua das Flores, 120 - Centro",
+        latitude: -23.55052,
+        longitude: -46.63331,
+        contact_name: "ana",
+        contact_email: "ana@menuspoiler.com.br",
+        message: "Funciona todos os dias.",
+      },
+      { origin: "http://localhost:3000/" },
+    );
+
+    expect(missing.subject).toBe(
+      "Nova solicitação (Adicionar local): Padaria Estrela Injetada — Painel Menu Spoiler",
+    );
+    expect(missing.subject).not.toMatch(/[\r\n]/);
+    expect(missing.badge).toBe("Nova solicitação • Adicionar local");
+    expect(missing.cta).toEqual({
+      label: "Abrir solicitações no painel",
+      url: "http://localhost:3000/admin#solicitacoes",
+    });
+    expect(missing.highlight).toMatchObject({
+      label: "Local solicitado",
+      name: "Padaria Estrela\r\nInjetada",
+    });
+    expect(missing.text).toContain("ana <ana@menuspoiler.com.br>");
+    expect(missing.text).toContain("Rua das Flores, 120 - Centro");
+    expect(missing.text).toContain("-23.55052, -46.63331");
+    expect(missing.text).toContain("Funciona todos os dias.");
+    expect(missing.text).toContain("http://localhost:3000/admin#solicitacoes");
+
+    const nonexistent = buildAdminNewRequestEmailContent(
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        category: "nonexistent_place",
+        place_id: "33333333-3333-4333-8333-333333333333",
+        place_name: "Bar Antigo",
+      },
+      { origin: "https://menuspoiler.com.br" },
+    );
+    expect(nonexistent.highlight).toMatchObject({
+      url: "https://menuspoiler.com.br/admin/estabelecimentos/33333333-3333-4333-8333-333333333333",
+    });
+
+    const escalated = buildAdminNewRequestEmailContent({
+      category: "account_help",
+      account_identifier: "usuario_sem_email",
+      contact_email: "novo@menuspoiler.com.br",
+      subject: "Recuperação sem acesso ao e-mail",
+      metadata: { source: "recovery_without_email" },
+    });
+    expect(escalated.subject).toContain("Ajuda de conta");
+    expect(escalated.text).toContain("usuario_sem_email");
+    expect(escalated.text).toContain(
+      "Triagem automática de recuperação sem e-mail",
+    );
   });
 });

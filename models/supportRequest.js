@@ -10,6 +10,7 @@ import { renderBrandedEmailHtml } from "lib/emailLayout.js";
 import { CONTATO_SUPORTE } from "lib/identidade.js";
 import { buildResolutionEmailRenderData } from "lib/supportEmailTemplate.js";
 import place from "models/place.js";
+import supportNotification from "models/supportNotification.js";
 
 const CATEGORIES = [
   "missing_place",
@@ -877,8 +878,8 @@ async function createRecoveryEscalation({
   message,
   metadata = {},
 }) {
-  return await database.withTransaction(async (client) => {
-    const isAbuse = metadata?.reason === "abuse_rate_limit";
+  const isAbuse = metadata?.reason === "abuse_rate_limit";
+  const { row, isNew } = await database.withTransaction(async (client) => {
     const existing = await client.query({
       text: `
         SELECT
@@ -938,7 +939,7 @@ async function createRecoveryEscalation({
         ],
       });
 
-      return updated.rows[0];
+      return { row: updated.rows[0], isNew: false };
     }
 
     const initialMeta = {
@@ -968,8 +969,16 @@ async function createRecoveryEscalation({
       ],
     });
 
-    return inserted.rows[0];
+    return { row: inserted.rows[0], isNew: true };
   });
+
+  if (isNew && !isAbuse) {
+    await supportNotification.notifyNewRequest(row, {
+      source: "recovery_escalation",
+    });
+  }
+
+  return row;
 }
 
 const supportRequest = {
@@ -984,6 +993,7 @@ const supportRequest = {
   updateByAdmin,
   getSupportInfo,
   sendResolutionEmail,
+  notifyAdminsOfNewRequest: supportNotification.notifyNewRequest,
 };
 
 export default supportRequest;

@@ -83,6 +83,7 @@ describe("models/auditLog.js", () => {
 
     expect(sql).toContain("a.action LIKE 'admin.place.%'");
     expect(sql).toContain("a.action LIKE 'admin.support_request.%'");
+    expect(sql).toContain("a.action LIKE 'admin.support_notifications.%'");
     expect(sql).not.toContain("a.action LIKE 'admin.user_%'");
     expect(sql).not.toContain("a.action LIKE 'user.%'");
     expect(recent[0].metadata).toEqual({ name: "Padaria Sul" });

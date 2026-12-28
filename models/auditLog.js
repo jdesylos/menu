@@ -121,6 +121,7 @@ async function findRecentForAdmin(adminUser, { limit = 8 } = {}) {
   if (features.includes("manage:support")) {
     allowedClauses.push(
       "a.action LIKE 'admin.support_request.%'",
+      "a.action LIKE 'admin.support_notifications.%'",
       "a.action LIKE 'support.%'",
     );
   }

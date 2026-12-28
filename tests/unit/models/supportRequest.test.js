@@ -1,6 +1,7 @@
 import database from "infra/database.js";
 import email from "infra/email.js";
 import place from "models/place.js";
+import supportNotification from "models/supportNotification.js";
 import supportRequest from "models/supportRequest.js";
 
 jest.mock("infra/database.js", () => ({
@@ -16,6 +17,10 @@ jest.mock("models/place.js", () => ({
   UUID_PATTERN:
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
   findOneById: jest.fn(),
+}));
+
+jest.mock("models/supportNotification.js", () => ({
+  notifyNewRequest: jest.fn(),
 }));
 
 describe("models/supportRequest.js", () => {
@@ -443,5 +448,107 @@ describe("models/supportRequest.js", () => {
 
     expect(database.query.mock.calls[1][0].text).not.toContain("sr.status =");
     expect(database.query.mock.calls[1][0].values).toEqual([]);
+  });
+
+  test("createRecoveryEscalation delegates admin notification only on new non-abuse requests", async () => {
+    supportNotification.notifyNewRequest.mockResolvedValue({
+      sent: 1,
+      failed: 0,
+    });
+
+    // 1) Novo chamado escalonado -> notifica admins com source recovery_escalation.
+    database.withTransaction.mockImplementationOnce(async (callback) => {
+      const client = {
+        query: jest
+          .fn()
+          .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+          .mockResolvedValueOnce({
+            rows: [
+              {
+                id: "esc-1",
+                category: "account_help",
+                contact_email: "novo@menuspoiler.com.br",
+                account_identifier: "joao",
+                subject: "Recuperação sem acesso ao e-mail",
+                metadata: {
+                  source: "recovery_without_email",
+                  attempt_count: 1,
+                },
+              },
+            ],
+          }),
+      };
+      return await callback(client);
+    });
+
+    await supportRequest.createRecoveryEscalation({
+      contactEmail: "novo@menuspoiler.com.br",
+      accountIdentifier: "joao",
+      subject: "Recuperação sem acesso ao e-mail",
+      message: "Sem acesso ao e-mail antigo.",
+      metadata: {
+        source: "recovery_without_email",
+        reason: "inconclusive_answers",
+      },
+    });
+    expect(supportNotification.notifyNewRequest).toHaveBeenCalledTimes(1);
+    expect(supportNotification.notifyNewRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "esc-1" }),
+      { source: "recovery_escalation" },
+    );
+
+    // 2) Repetição deduplicada nas 24h -> atualiza sem reenviar e-mail aos admins.
+    supportNotification.notifyNewRequest.mockClear();
+    database.withTransaction.mockImplementationOnce(async (callback) => {
+      const client = {
+        query: jest
+          .fn()
+          .mockResolvedValueOnce({
+            rowCount: 1,
+            rows: [{ id: "esc-1", metadata: { attempt_count: 1 } }],
+          })
+          .mockResolvedValueOnce({
+            rows: [{ id: "esc-1", category: "account_help" }],
+          }),
+      };
+      return await callback(client);
+    });
+
+    await supportRequest.createRecoveryEscalation({
+      contactEmail: "novo@menuspoiler.com.br",
+      accountIdentifier: "joao",
+      subject: "Recuperação sem acesso ao e-mail",
+      message: "Nova tentativa.",
+      metadata: {
+        source: "recovery_without_email",
+        reason: "inconclusive_answers",
+      },
+    });
+    expect(supportNotification.notifyNewRequest).not.toHaveBeenCalled();
+
+    // 3) Chamado aberto por abuse_rate_limit -> não notifica por e-mail.
+    database.withTransaction.mockImplementationOnce(async (callback) => {
+      const client = {
+        query: jest
+          .fn()
+          .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+          .mockResolvedValueOnce({
+            rows: [{ id: "esc-abuse", category: "account_help" }],
+          }),
+      };
+      return await callback(client);
+    });
+
+    await supportRequest.createRecoveryEscalation({
+      contactEmail: "tentativa@menuspoiler.com.br",
+      accountIdentifier: "joao",
+      subject: "Recuperação sem acesso ao e-mail (limite atingido)",
+      message: "Bloqueado por limite.",
+      metadata: {
+        source: "recovery_without_email",
+        reason: "abuse_rate_limit",
+      },
+    });
+    expect(supportNotification.notifyNewRequest).not.toHaveBeenCalled();
   });
 });
