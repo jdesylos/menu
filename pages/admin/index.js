@@ -12,6 +12,7 @@ import { formatAuditEntry } from "lib/auditLabels.js";
 import auditLog from "models/auditLog.js";
 import authorization from "models/authorization.js";
 import place from "models/place.js";
+import supportNotification from "models/supportNotification.js";
 import supportRequest from "models/supportRequest.js";
 import user from "models/user.js";
 
@@ -47,6 +48,7 @@ export async function getServerSideProps(context) {
         recentAuditRows,
         initialPlaces,
         initialSupportRaw,
+        initialSupportNotifications,
         initialUsers,
       ] = await Promise.all([
         database.query(`
@@ -76,6 +78,7 @@ export async function getServerSideProps(context) {
               limit: 12,
             })
           : null,
+        canManageSupport ? supportNotification.getForAdminPanel() : null,
         canReadUsers
           ? user.listForAdmin({
               q: usersQ,
@@ -105,6 +108,7 @@ export async function getServerSideProps(context) {
         initialPlaceQuery: { q, visibility, has_menu: hasMenu },
         initialPlaces: serialize(initialPlaces),
         initialSupportRequests: serialize(initialSupportRequests),
+        initialSupportNotifications: serialize(initialSupportNotifications),
         initialUserQuery: { users_q: usersQ, users_filter: usersFilter },
         initialUsers: serialize(initialUsers),
       };
@@ -126,6 +130,7 @@ export default function AdminCockpit({
   initialPlaceQuery,
   initialPlaces,
   initialSupportRequests,
+  initialSupportNotifications,
   initialUserQuery,
   initialUsers,
 }) {
@@ -333,6 +338,7 @@ export default function AdminCockpit({
           {canManageSupport ? (
             <SupportCockpitPanel
               initialRequests={initialSupportRequests}
+              initialNotificationData={initialSupportNotifications}
               canManagePlace={canManagePlace}
               onOpenCountChange={setOpenSupportCount}
               onCreatePlaceFromSupport={handleCreatePlaceFromSupport}

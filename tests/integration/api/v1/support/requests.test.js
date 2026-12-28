@@ -1,6 +1,8 @@
 import orchestrator from "tests/orchestrator.js";
 import webserver from "infra/webserver.js";
 import database from "infra/database.js";
+import authorization from "models/authorization.js";
+import user from "models/user.js";
 
 beforeAll(async () => {
   await orchestrator.waitForAllServices();
@@ -214,5 +216,89 @@ describe("Support info & public/user requests (Cláusula 1.2)", () => {
       values: [created1.body.request.id],
     });
     expect(row.rows[0].contact_email).toBeNull();
+  });
+
+  test("Notifies only active admins with manage:support by email when a new request arrives", async () => {
+    const admin1 = await orchestrator.addFeaturesToUser(
+      await orchestrator.activateUser(
+        await orchestrator.createUser({
+          username: "admin_suporte_1",
+          email: "admin.suporte1@menuspoiler.com.br",
+        }),
+      ),
+      authorization.ADMIN_PANEL_FEATURES,
+    );
+
+    const admin2 = await orchestrator.addFeaturesToUser(
+      await orchestrator.activateUser(
+        await orchestrator.createUser({
+          username: "admin_suporte_2",
+          email: "admin.suporte2@menuspoiler.com.br",
+        }),
+      ),
+      authorization.ADMIN_PANEL_FEATURES,
+    );
+    expect(admin1.id).not.toBe(admin2.id);
+
+    // Admin sem manage:support não deve receber aviso da fila de suporte.
+    await orchestrator.addFeaturesToUser(
+      await orchestrator.activateUser(
+        await orchestrator.createUser({
+          username: "admin_so_mapa",
+          email: "admin.mapa@menuspoiler.com.br",
+        }),
+      ),
+      ["admin", "manage:place"],
+    );
+
+    // Admin excluído também não deve receber.
+    const erasedAdmin = await orchestrator.addFeaturesToUser(
+      await orchestrator.activateUser(
+        await orchestrator.createUser({
+          username: "admin_apagado",
+          email: "admin.apagado@menuspoiler.com.br",
+        }),
+      ),
+      authorization.ADMIN_PANEL_FEATURES,
+    );
+    await user.erase(erasedAdmin.id);
+
+    await orchestrator.deleteAllEmails();
+
+    const created = await submitRequest({
+      category: "general_help",
+      contact_name: "Fernanda",
+      contact_email: "fernanda.cliente@menuspoiler.com.br",
+      subject: "Dúvida sobre funcionamento",
+      message: "Como funciona a sugestão de estabelecimentos?",
+    });
+    expect(created.status).toBe(201);
+
+    const emails = await orchestrator.getEmails();
+    expect(emails).toHaveLength(2);
+
+    const recipientsFlat = emails.flatMap((item) => item.recipients);
+    expect(recipientsFlat.sort()).toEqual([
+      "<admin.suporte1@menuspoiler.com.br>",
+      "<admin.suporte2@menuspoiler.com.br>",
+    ]);
+
+    for (const mail of emails) {
+      expect(mail.sender).toBe("<contato@menuspoiler.com.br>");
+      expect(mail.recipients).toHaveLength(1);
+      expect(mail.subject).toContain("Dúvida sobre funcionamento");
+      expect(mail.text).toContain("fernanda.cliente@menuspoiler.com.br");
+      expect(mail.text).toContain(
+        "Como funciona a sugestão de estabelecimentos?",
+      );
+      expect(mail.text).toContain("/admin#solicitacoes");
+    }
+
+    const auditRes = await database.query({
+      text: "SELECT metadata FROM audit_logs WHERE action = 'support.request.created' AND metadata->>'request_id' = $1;",
+      values: [created.body.request.id],
+    });
+    expect(auditRes.rowCount).toBe(1);
+    expect(auditRes.rows[0].metadata.admin_emails_sent).toBe(2);
   });
 });

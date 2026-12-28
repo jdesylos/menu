@@ -60,4 +60,23 @@ describe("lib/auditLabels.js", () => {
     expect(fallback.title).toBe("custom event happened");
     expect(fallback.actor).toBe("sistema");
   });
+
+  test("formats admin.support_notifications.updated clearly", () => {
+    const entry = formatAuditEntry({
+      action: "admin.support_notifications.updated",
+      actor_username: "admin",
+      metadata: {
+        enabled: true,
+        recipient_mode: "selected_admins",
+        delivery_mode: "bcc",
+        recipients_count: 3,
+      },
+    });
+
+    expect(entry.title).toBe("Avisos por e-mail ajustados");
+    expect(entry.badge).toBe("Notificações");
+    expect(entry.summary).toBe(
+      "ativos • admins selecionados • envio cópia oculta • 3 dest.",
+    );
+  });
 });

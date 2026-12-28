@@ -34,6 +34,8 @@ describe("GET /", () => {
       );
       expect(responseBody).toContain('href="/privacidade"');
       expect(responseBody).toContain('href="/conta/apagar"');
+      expect(responseBody).toContain('href="/admin"');
+      expect(responseBody).toContain("Painel admin");
     });
 
     test("Serves favicon and touch icon files", async () => {

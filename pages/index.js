@@ -74,6 +74,9 @@ export default function Home() {
           <nav className="links" aria-label="Páginas do Menu Spoiler">
             <Link href="/privacidade">Termos e privacidade</Link>
             <Link href="/conta/apagar">Apagar a conta</Link>
+            <Link href="/admin" prefetch={false}>
+              Painel admin
+            </Link>
           </nav>
         </footer>
       </main>

@@ -6,6 +6,7 @@ import PanelCard, {
   SearchIcon,
   SupportIcon,
 } from "components/admin/PanelCard.js";
+import SupportEmailSettingsBox from "components/admin/SupportEmailSettingsBox.js";
 import { apiFetch, formatDateTime, formatShortDate } from "lib/adminApi.js";
 import { buildResolutionNoteSuggestion } from "lib/supportEmailTemplate.js";
 
@@ -63,6 +64,7 @@ function getPreview(item) {
 
 export default function SupportCockpitPanel({
   initialRequests,
+  initialNotificationData = null,
   canManagePlace = false,
   onOpenCountChange = null,
   onCreatePlaceFromSupport = null,
@@ -75,6 +77,8 @@ export default function SupportCockpitPanel({
   const [buscando, setBuscando] = useState(false);
   const [erro, setErro] = useState(null);
   const [sucesso, setSucesso] = useState(null);
+  const [mostrarConfigEmail, setMostrarConfigEmail] = useState(false);
+  const [notifData, setNotifData] = useState(initialNotificationData);
 
   const [expandedId, setExpandedId] = useState(null);
   const [editStatus, setEditStatus] = useState("open");
@@ -312,6 +316,8 @@ export default function SupportCockpitPanel({
     Math.ceil((resultado?.total || 0) / (resultado?.limit || 12)),
   );
 
+  const notifEnabled = notifData?.settings?.enabled !== false;
+
   return (
     <PanelCard
       id="solicitacoes"
@@ -328,6 +334,17 @@ export default function SupportCockpitPanel({
           ) : null}
           <button
             type="button"
+            aria-expanded={mostrarConfigEmail}
+            aria-controls="config-avisos-email"
+            onClick={() => setMostrarConfigEmail((prev) => !prev)}
+            className={`adm-btn ${mostrarConfigEmail ? "adm-btn-primary" : "adm-btn-secondary"} adm-btn-xs`}
+          >
+            {notifEnabled
+              ? "Avisos por e-mail: ativos"
+              : "Avisos por e-mail: pausados"}
+          </button>
+          <button
+            type="button"
             disabled={buscando}
             onClick={() => buscar({ nextPage: resultado?.page || 1 })}
             className="adm-btn adm-btn-secondary adm-btn-xs"
@@ -337,6 +354,14 @@ export default function SupportCockpitPanel({
         </>
       }
     >
+      {mostrarConfigEmail ? (
+        <SupportEmailSettingsBox
+          initialData={notifData}
+          onSettingsChange={setNotifData}
+          onClose={() => setMostrarConfigEmail(false)}
+        />
+      ) : null}
+
       {erro ? (
         <div className="adm-alert adm-alert-error" role="alert">
           {erro}

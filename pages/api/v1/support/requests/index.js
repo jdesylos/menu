@@ -26,6 +26,10 @@ export default createRouter()
 async function postHandler(request, response) {
   const actor = request.context.user;
   const created = await supportRequest.create(actor, request.body ?? {});
+  const adminNotification = await supportRequest.notifyAdminsOfNewRequest(
+    created,
+    { source: "direct" },
+  );
 
   await auditLog.record({
     action: "support.request.created",
@@ -34,6 +38,7 @@ async function postHandler(request, response) {
     metadata: {
       request_id: created.id,
       category: created.category,
+      admin_emails_sent: adminNotification.sent,
     },
   });
 

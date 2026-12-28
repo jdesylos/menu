@@ -8,8 +8,9 @@ import {
 import webserver from "infra/webserver.js";
 import { renderBrandedEmailHtml } from "lib/emailLayout.js";
 import { CONTATO_SUPORTE } from "lib/identidade.js";
-import { buildResolutionEmailContent } from "lib/supportEmailTemplate.js";
+import { buildResolutionEmailRenderData } from "lib/supportEmailTemplate.js";
 import place from "models/place.js";
+import supportNotification from "models/supportNotification.js";
 
 const CATEGORIES = [
   "missing_place",
@@ -850,63 +851,18 @@ async function sendResolutionEmail(requestItem, customContent = {}) {
 
   const supportEmail =
     process.env.SUPPORT_CONTACT_EMAIL?.trim() || CONTATO_SUPORTE;
-  const fallback = buildResolutionEmailContent(requestItem, { supportEmail });
-
-  const customSubject =
-    typeof customContent?.subject === "string" &&
-    customContent.subject.trim().length > 0
-      ? customContent.subject.trim()
-      : null;
-  const customText =
-    typeof customContent?.text === "string" &&
-    customContent.text.trim().length > 0
-      ? customContent.text.trim()
-      : null;
-
-  const subject = customSubject || fallback.subject;
-  const text = customText || fallback.text;
-
-  const badgeByCategory = {
-    missing_place: { badge: "Local adicionado", tone: "green" },
-    nonexistent_place: { badge: "Relato analisado", tone: "green" },
-    account_help: { badge: "Ajuda de conta", tone: "blue" },
-    general_help: { badge: "Atendimento concluído", tone: "green" },
-  };
-  const badgeMeta = badgeByCategory[requestItem.category] || {
-    badge: "Solicitação atendida",
-    tone: "green",
-  };
-
-  const highlight =
-    requestItem.category === "missing_place" && requestItem.resolved_place_id
-      ? {
-          label: "Estabelecimento no mapa",
-          name:
-            requestItem.resolved_place_name ||
-            requestItem.place_name ||
-            "Estabelecimento",
-          description:
-            "Já disponível no mapa do aplicativo para consulta e envio de cardápios.",
-          url: `${webserver.origin}/cardapio/${requestItem.resolved_place_id}`,
-          linkLabel: "Abrir no Menu Spoiler →",
-        }
-      : null;
-
-  const html = renderBrandedEmailHtml({
-    badge: badgeMeta.badge,
-    badgeTone: badgeMeta.tone,
-    title: subject,
-    text,
-    highlight,
-    supportEmail,
-  });
+  const renderData = buildResolutionEmailRenderData(
+    requestItem,
+    customContent,
+    { origin: webserver.origin, supportEmail },
+  );
 
   await email.send({
     from: `Menu Spoiler <${CONTATO_SUPORTE}>`,
     to: requestItem.contact_email,
-    subject,
-    text,
-    html,
+    subject: renderData.subject,
+    text: renderData.text,
+    html: renderBrandedEmailHtml(renderData),
   });
 
   return true;
@@ -922,8 +878,8 @@ async function createRecoveryEscalation({
   message,
   metadata = {},
 }) {
-  return await database.withTransaction(async (client) => {
-    const isAbuse = metadata?.reason === "abuse_rate_limit";
+  const isAbuse = metadata?.reason === "abuse_rate_limit";
+  const { row, isNew } = await database.withTransaction(async (client) => {
     const existing = await client.query({
       text: `
         SELECT
@@ -983,7 +939,7 @@ async function createRecoveryEscalation({
         ],
       });
 
-      return updated.rows[0];
+      return { row: updated.rows[0], isNew: false };
     }
 
     const initialMeta = {
@@ -1013,8 +969,16 @@ async function createRecoveryEscalation({
       ],
     });
 
-    return inserted.rows[0];
+    return { row: inserted.rows[0], isNew: true };
   });
+
+  if (isNew && !isAbuse) {
+    await supportNotification.notifyNewRequest(row, {
+      source: "recovery_escalation",
+    });
+  }
+
+  return row;
 }
 
 const supportRequest = {
@@ -1029,6 +993,7 @@ const supportRequest = {
   updateByAdmin,
   getSupportInfo,
   sendResolutionEmail,
+  notifyAdminsOfNewRequest: supportNotification.notifyNewRequest,
 };
 
 export default supportRequest;
